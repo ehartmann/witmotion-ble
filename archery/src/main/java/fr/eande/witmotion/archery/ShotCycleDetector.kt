@@ -35,6 +35,7 @@ import fr.eande.witmotion.ImuSample
  * gap is more than `raiseEndTiltDeg` off its attitude in that HOLD. The release may have been in the gap, so the app
  * can offer to add the arrow by hand; a let-down during the gap reads the same. A bow still up after the gap (the
  * pause between a raise and the draw) is not reported, nor a release whose bow is back within that angle by then.
+ * One still open when the timestamps restart is dropped: its timestamps belong to the recording that ended.
  *
  * Thread safety: [onSample] and [flush] are synchronized to allow safe calls from
  * BLE callback and main threads respectively. `onPhase`, then `onShotLostInGap`, then `onShotDetected`, are
@@ -189,6 +190,8 @@ public class ShotCycleDetector(
         // timestamps restart from 0 after ImuSensorManager.resetRecordingTimestamp
         if (buffer.isNotEmpty() && sample.timestamp < buffer.last().timestamp) {
             if (shotStartIndex != null) observer?.dropped(buffer, buffer.size, stuck = false)
+            // its timestamps belong to the recording that just ended
+            gapHold = null
             reset()
         }
         val gap = buffer.isNotEmpty() && sample.timestamp - buffer.last().timestamp > MAX_GAP_MS
@@ -226,7 +229,7 @@ public class ShotCycleDetector(
     /**
      * Notes a HOLD that a link gap cuts before any release, and reports it lost once the segment after it is not
      * a RELEASE (a DRAW only once it is older than `releaseWindowMs`, as it may still read RELEASE), or once the HOLD
-     * has left the buffer; [reset] reports one still open.
+     * has left the buffer; [reset] reports one still open, except on a timestamp restart.
      */
     private fun watchGapHold(phases: List<BowMovementAnalyzer.PhaseSegment>, gap: Boolean) {
         if (gap && !releaseSeen) {

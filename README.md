@@ -235,6 +235,10 @@ latency the stack reports through the hidden `BluetoothGattCallback.onConnection
 
 ## Changelog
 
+### Unreleased
+
+- **Fix:** a HOLD cut by a link gap and still open when the timestamps restart (`resetRecordingTimestamp`) is dropped instead of reported as a `LostShot`: its timestamps belong to the recording that ended.
+
 ### 0.10.0
 
 Drops the `:archery` API no app uses: Witness is the only consumer. **Breaking:** the removed symbols below fail to compile; code that used none of them only needs a recompile (`BowMovementMetrics` and the `ShotCycleDetector` constructor change shape, so this release is **not binary-compatible**). Adds `onShotLostInGap`.

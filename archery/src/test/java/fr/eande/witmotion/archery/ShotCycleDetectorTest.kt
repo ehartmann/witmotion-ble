@@ -164,6 +164,20 @@ class ShotCycleDetectorTest {
     }
 
     @Test
+    fun `a gap during the hold left unresolved is dropped when the timestamps restart`() {
+        val d = gapDetector()
+        d.feed(200, 30f)
+        d.feed(300, 1f)
+        t += 1_500
+        d.feedTipped(300, 1f)
+        t = 0
+        d.feed(500, 0f)
+        d.flush()
+
+        assertThat(lost).isEmpty()
+    }
+
+    @Test
     fun `a gap in the follow-through, in the draw or while idle reports nothing`() {
         val d = gapDetector()
         d.feed(500, 0f)
