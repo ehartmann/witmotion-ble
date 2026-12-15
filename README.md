@@ -1,12 +1,12 @@
 # witmotion-ble
 
-Android library for the **WitMotion WT9011DCL** Bluetooth LE IMU, shared by
-Witness (sensor logger app) and Archer Companion.
+Android library for the **WitMotion WT9011DCL** Bluetooth LE IMU, used by
+Witness (archery training app).
 
 | Module | Package | Content |
 |---|---|---|
 | `:ble` | `fr.eande.witmotion` | Scan, connect, auto-reconnect, registered sensors, frame parser, commands (output rate, calibration) |
-| `:archery` | `fr.eande.witmotion.archery` | Shot phase detection, shot cycle detection, shot scoring and error classification, `ShotTraceView`, `ShotComparisonView` and `ShotComparison` (shot-to-shot consistency) |
+| `:archery` | `fr.eande.witmotion.archery` | Shot phase detection, shot cycle detection and boundaries, release jump and rotation, detection diagnostics |
 
 ## Usage
 
@@ -224,6 +224,13 @@ latency the stack reports through the hidden `BluetoothGattCallback.onConnection
 (as Nordic's Android-BLE-Library does) and the rate register read back.
 
 ## Changelog
+
+### Next (unreleased)
+
+Drops the `:archery` API no app uses: Witness is the only consumer. **Breaking:** the removed symbols below fail to compile; code that used none of them only needs a recompile (`BowMovementMetrics` changes shape, so this release is **not binary-compatible**).
+
+- **Removed:** `ShotErrorClassifier` (with `ShotError` and `ClassificationResult`), `ShotComparison` (with `Summary`), `ShotComparisonView` (with `ShotTrace`), `LiveAim` (with `Point`), `LiveAimView` and `ShotTraceView` (with `TracePoint`, `samplesToTrace`, `setTrace`, `startReplay`, `stopReplay`).
+- **Removed:** the movement scores: `BowMovementAnalyzer.analyze`, `BowMovementAnalyzer.computeMetrics`, `BowMovementAnalyzer.ShotAnalysis`, and the `BowMovementMetrics` fields `holdScore`, `releaseScore`, `followThroughScore`, `totalScore`, `cantAngle` and `holdStdDev`. `BowMovementMetrics` keeps `holdTimeMs`, unchanged, and `DetectedShot.metrics` is still null exactly when it was.
 
 ### 0.9.1
 

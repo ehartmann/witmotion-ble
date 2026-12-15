@@ -239,7 +239,7 @@ public class ShotCycleDetector(
         val shot = DetectedShot(
             samples = buffer.subList(start, buffer.size).toList(),
             // From the last draw: a still pause between the raise and the draw is not the aim's hold
-            metrics = analyzer.analyze(buffer.subList(drawStart, buffer.size)).metrics,
+            metrics = analyzer.metrics(buffer.subList(drawStart, buffer.size)),
             raiseStartTimestamp = raise,
             drawStartTimestamp = time(b?.drawStartIndex),
             holdStartTimestamp = time(b?.holdStartIndex),

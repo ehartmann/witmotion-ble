@@ -260,28 +260,8 @@ class ShotBoundariesTest {
     }
 
     @Test
-    fun `analyze measures the aim's hold, not the pause after a raise`() {
-        assertThat(analyzer.analyze(raisePauseDraw).metrics!!.holdTimeMs).isEqualTo(2_980L)
-    }
-
-    @Test
-    fun `classify reads the aim's hold, not the pause after a raise`() {
-        // The pause held 10° above the aim: read as the hold, the bow would seem to drop after the release
-        val samples = raisePauseDraw.map { it.copy(euler = floatArrayOf(0f, if (it.timestamp in 4_000L until 5_000L) 10f else 0f, 0f)) }
-        val cut = samples.subList(samples.indexAt(5_000), samples.size)
-
-        val atLastDraw = ShotErrorClassifier.classify(cut, analyzer.detectPhases(cut))
-
-        assertThat(atLastDraw.primaryError).isEqualTo(ShotErrorClassifier.ShotError.CLEAN)
-        assertThat(ShotErrorClassifier.classify(samples, analyzer.detectPhases(samples))).isEqualTo(atLastDraw)
-    }
-
-    @Test
-    fun `the trace labels only the aim's hold as HOLD, not the pause after a raise`() {
-        val trace = ShotTraceView.samplesToTrace(raisePauseDraw, analyzer.detectPhases(raisePauseDraw))
-
-        val held = raisePauseDraw.filterIndexed { i, _ -> trace[i].phase == ShotPhase.HOLD }.map { it.timestamp }
-        assertThat(held).containsExactlyElementsIn((7_000L..9_980L step 20).toList()).inOrder()
+    fun `metrics measure the aim's hold, not the pause after a raise`() {
+        assertThat(analyzer.metrics(raisePauseDraw)!!.holdTimeMs).isEqualTo(2_980L)
     }
 
     @Test
