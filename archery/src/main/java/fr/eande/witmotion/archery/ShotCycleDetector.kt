@@ -14,8 +14,9 @@ import fr.eande.witmotion.ImuSample
  *
  * All limits are durations, so the behaviour does not depend on the sensor rate. While no draw is
  * in progress only the last [idleKeepMs] are kept, by default [RAISE_LOOK_BACK_MS]: the raise is looked
- * for that far before the draw start, and the shot keeps [RAISE_LEAD_MS] before it. This bounds memory and
- * the phase-detection cost over a long session. A raise too slow to read as a draw (under about 20°/s)
+ * for that far before the draw start, and the shot keeps [RAISE_LEAD_MS] before it. This bounds memory over a
+ * long session. An idle sample costs no phase detection; from a draw on, each sample detects the phases again over
+ * the window, at most [maxDrawMs] plus [idleKeepMs] long. A raise too slow to read as a draw (under about 20°/s)
  * must fit in [idleKeepMs] with its pause and the rest before it: a longer one reads unknown, and one
  * within [RAISE_LEAD_MS] of that limit has its samples start at the buffer's start.
  * When no release comes within [maxDrawMs] of the first draw (the bow handled without shooting, or
@@ -107,7 +108,7 @@ public class ShotCycleDetector(
     internal var observer: Observer? = null
 
     private val lock = Any()
-    private val buffer = ArrayList<ImuSample>()
+    private val buffer = ArrayDeque<ImuSample>()
     private var shotStartIndex: Int? = null
     private var releaseSeen = false
     private var livePhase = ShotPhase.IDLE
@@ -115,6 +116,10 @@ public class ShotCycleDetector(
     private var reported = LivePhase(ShotPhase.IDLE, 0L)
     /** A HOLD begun before this time, the first sample after a link gap, is not live. */
     private var floorT = Long.MIN_VALUE
+
+    /** How many times the phases were detected over the buffer; for tests of the per-sample cost. */
+    internal var phaseRuns = 0
+        private set
 
     /** Samples held right now; for tests of the memory bound. */
     internal val bufferedSamples: Int get() = synchronized(lock) { buffer.size }
@@ -162,11 +167,16 @@ public class ShotCycleDetector(
         if (gap) floorT = sample.timestamp
         buffer.add(sample)
         if (shotStartIndex == null) {
-            val keepFrom = buffer.indexOfFirst { sample.timestamp - it.timestamp <= idleKeepMs }
-            if (keepFrom > 0) buffer.subList(0, keepFrom).clear()
+            while (sample.timestamp - buffer.first().timestamp > idleKeepMs) buffer.removeFirst()
+            // Idle, every buffered sample stayed under the draw threshold: the phases are one IDLE until one does not
+            if (analyzer.gyroMagnitude(sample) <= analyzer.drawThreshold) {
+                livePhase = ShotPhase.IDLE
+                liveSince = sample.timestamp
+                return null
+            }
         }
 
-        val phases = analyzer.detectPhases(buffer)
+        val phases = analyzer.detectPhases(buffer).also { phaseRuns++ }
         updateLivePhase(sample, phases, gap)
         val start = shotStartIndex
             ?: phases.firstOrNull { it.phase == ShotPhase.DRAW }?.startIndex?.also { shotStartIndex = it }

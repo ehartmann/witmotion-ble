@@ -71,6 +71,16 @@ class ShotCycleDetectorTest {
     }
 
     @Test
+    fun `idle samples do not rerun the phase detection`() {
+        val detector = ShotCycleDetector(onShotDetected = { detectedShots.add(it) })
+        repeat(4_000) { detector.onSample(sample(it * 5L, gyro = if (it % 2 == 0) 19f else 0.5f)) }
+
+        assertThat(detector.phaseRuns).isEqualTo(0)
+        detector.onSample(sample(20_000, gyro = 25f))
+        assertThat(detector.phaseRuns).isEqualTo(1)
+    }
+
+    @Test
     fun `a shot with a raise starts a second before it and carries its boundaries`() {
         // ShotBoundariesTest's blended raise and draw, after 2 s at rest
         val stream = stretch(0, 2_000, 0f) { 60.0 } + raiseToShot(2_000)
