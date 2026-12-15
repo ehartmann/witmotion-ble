@@ -223,7 +223,8 @@ public class ShotCycleDetector(
 
     /**
      * Notes a HOLD that a link gap cuts before any release, and reports it lost once the segment after it is not
-     * a RELEASE, or once the HOLD has left the buffer; [reset] reports one still open.
+     * a RELEASE (a DRAW only once it is older than `releaseWindowMs`, as it may still read RELEASE), or once the HOLD
+     * has left the buffer; [reset] reports one still open.
      */
     private fun watchGapHold(phases: List<BowMovementAnalyzer.PhaseSegment>, gap: Boolean) {
         if (gap && !releaseSeen) {
@@ -237,6 +238,10 @@ public class ShotCycleDetector(
         val cut = i < 0 || buffer[phases[i].startIndex].timestamp > g.gapStartTimestamp
         val next = phases.getOrNull(i + 1)
         if (!cut && next == null) return
+        // A movement can still turn into a RELEASE while its spike may come within the analyzer's look-ahead
+        if (!cut && next!!.phase == ShotPhase.DRAW &&
+            buffer.last().timestamp - buffer[next.startIndex].timestamp <= analyzer.releaseWindowMs
+        ) return
         if (cut || next?.phase != ShotPhase.RELEASE) lost = g
         gapHold = null
     }

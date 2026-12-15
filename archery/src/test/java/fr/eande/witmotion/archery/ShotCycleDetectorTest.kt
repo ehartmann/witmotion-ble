@@ -109,6 +109,22 @@ class ShotCycleDetectorTest {
     }
 
     @Test
+    fun `a hold that goes on after a gap, then a release whose gyro crosses before its spike, is a shot, not lost`() {
+        val d = gapDetector()
+        d.feed(200, 30f)
+        d.feed(300, 1f)
+        t += 1_500
+        d.feed(300, 1f)
+        d.onSample(sample(t, 30f))
+        t += 20
+        d.release()
+        d.feed(600, 2f)
+
+        assertThat(detectedShots).hasSize(1)
+        assertThat(lost).isEmpty()
+    }
+
+    @Test
     fun `a gap during the hold left unresolved is reported when recording stops`() {
         val d = gapDetector()
         d.feed(200, 30f)
