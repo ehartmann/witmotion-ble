@@ -209,7 +209,7 @@ From 50 Hz on, the sensor sends a notification about every 40 ms and packs the f
 sampled meanwhile into it: 2 at 50 Hz, 4 at 100 Hz (the manual: "50Hz~200Hz data package
 transmission"; the MTU of 247 the sensor requests leaves room for them, and the library
 asks for 247 too once the notifications are enabled, going on without it when the stack
-refuses). A frame cut by the
+refuses or does not answer within 2 s, and not asking when the sensor's exchange was already reported). A frame cut by the
 end of a notification is kept, up to 19 bytes from its header, and completed by the next
 notification of the same link; it is taken only when a header or the end of that notification
 follows it. The library makes one sample per `55 61` frame and dates it on a regular clock: the previous sample plus one
@@ -240,7 +240,7 @@ Drops the `:archery` API no app uses: Witness is the only consumer. **Breaking:*
 - **New:** `LinkStats.listenerFailures`, the calls to a sample listener that threw on this link. A failing listener is now logged again at most every 10 s with that count, where before only its first failure was logged and the later ones went unseen. A throwing listener still does not stop the others.
 - **Performance:** an idle sample (no draw in progress) no longer reruns the phase detection over the 10 s buffer: it costs O(1). From a draw on, each sample still detects the phases over the window (at most `maxDrawMs` plus `idleKeepMs`). Deliveries are unchanged, checked against 0.9.1 on long seeded streams.
 - **Fix:** a frame split across two notifications is reassembled instead of dropped: the parser keeps the cut frame's start (under 20 bytes, from its `0x55` header) and completes it with the next notification of the same link, taking it only when a header or the end of the data follows. `linkStats.skippedBytes` no longer counts a cut frame that the next notification completes.
-- **Behaviour change:** after enabling the notifications, the manager requests an MTU of 247 (the size the sensor asks for itself), so a stack that missed the sensor's request still gets packed frames whole. The settings writes wait for the answer; a refused request is skipped at once; a lost answer, like any lost GATT callback, drops the link after 2 s so the reconnect re-applies everything. An MTU exchange the sensor starts itself does not advance the write queue.
+- **Behaviour change:** after enabling the notifications, the manager requests an MTU of 247 (the size the sensor asks for itself), so a stack that missed the sensor's request still gets packed frames whole. The settings writes wait for the answer; a refused request is skipped at once and an unanswered one after 2 s, without dropping the link. When the stack already reported an MTU on this link (the sensor's own exchange), nothing is requested. Otherwise an MTU exchange the sensor starts itself does not advance the write queue, except one that lands while our request is in flight, which cannot be told from our answer.
 
 ### 0.9.1
 

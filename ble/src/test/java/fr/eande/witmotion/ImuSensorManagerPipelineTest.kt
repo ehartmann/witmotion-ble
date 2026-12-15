@@ -109,6 +109,31 @@ class ImuSensorManagerPipelineTest {
     }
 
     @Test
+    fun `an MTU request with no answer is skipped after 2 s, and the link stays up`() {
+        every { h.gatt.requestMtu(247) } returns true
+        h.discoverServices()
+        h.descriptorWritten()
+        assertThat(h.written).isEmpty()
+
+        h.idle(2_100)
+
+        assertThat(h.written.map(::hex)).contains(hex(ImuSensorManager.UNLOCK))
+        verify(exactly = 0) { h.gatt.disconnect() }
+    }
+
+    @Test
+    fun `an MTU the stack already reported on this link is not requested again`() {
+        every { h.gatt.requestMtu(247) } returns true
+        h.manager.gattCallback.onConnectionStateChange(h.gatt, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_CONNECTED)
+        h.manager.gattCallback.onMtuChanged(h.gatt, 247, BluetoothGatt.GATT_SUCCESS)
+        h.manager.gattCallback.onServicesDiscovered(h.gatt, BluetoothGatt.GATT_SUCCESS)
+        h.descriptorWritten()
+
+        verify(exactly = 0) { h.gatt.requestMtu(any()) }
+        assertThat(h.written.map(::hex)).contains(hex(ImuSensorManager.UNLOCK))
+    }
+
+    @Test
     fun `a refused MTU request does not hold the settings back`() {
         every { h.gatt.requestMtu(247) } returns false
         h.connect()

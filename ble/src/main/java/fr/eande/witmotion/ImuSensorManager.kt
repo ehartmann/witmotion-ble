@@ -246,6 +246,8 @@ public class ImuSensorManager(private val context: Context) {
     @Volatile private var frameRest = ByteArray(0)
     /** Our MTU request is in flight: the stack also reports the exchange the sensor starts itself. */
     @Volatile private var mtuRequested = false
+    /** The stack reported an MTU on this link before our request: it is not asked again. */
+    @Volatile private var mtuReported = false
     @Volatile private var streamWatched = false
     @Volatile private var probedGatt: BluetoothGatt? = null
     @Volatile private var discoveryRetried = false
@@ -635,6 +637,7 @@ public class ImuSensorManager(private val context: Context) {
                     lastSampleAt = null
                     frameRest = ByteArray(0)
                     mtuRequested = false
+                    mtuReported = false
                     stopStreamWatch()
                     if (pendingConnect) {
                         pendingConnect = false
@@ -732,13 +735,17 @@ public class ImuSensorManager(private val context: Context) {
                     g.writeDescriptor(cccd)
                 }
             }
-            // The sensor asks for 247 itself; asking too covers a stack that missed it. Refused, the queue moves on.
-            gattOps.enqueue(gatt) { g -> g.requestMtu(MTU).also { mtuRequested = it } }
+            // The sensor asks for 247 itself; asking too covers a stack that missed it. Refused or unanswered, the queue moves on.
+            gattOps.enqueueOptional(gatt) { g -> !mtuReported && g.requestMtu(MTU).also { mtuRequested = it } }
         }
 
         override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
             Log.d(TAG, "MTU $mtu (status=$status)")
-            if (this@ImuSensorManager.gatt != gatt || !mtuRequested) return
+            if (this@ImuSensorManager.gatt != gatt) return
+            if (!mtuRequested) {
+                if (status == BluetoothGatt.GATT_SUCCESS) mtuReported = true
+                return
+            }
             mtuRequested = false
             gattOps.next(gatt)
         }
