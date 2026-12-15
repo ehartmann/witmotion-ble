@@ -35,6 +35,16 @@ class ShotCycleDetectorTest {
         }
     }
 
+    /** Like [feed], the bow tipped [deg] degrees off the aim. */
+    private fun ShotCycleDetector.feedTipped(durationMs: Long, gyro: Float, deg: Double = 50.0) {
+        val rad = Math.toRadians(deg)
+        val end = t + durationMs
+        while (t < end) {
+            onSample(sample(t, gyro, accel = floatArrayOf(0f, sin(rad).toFloat(), cos(rad).toFloat())))
+            t += 20
+        }
+    }
+
     private fun ShotCycleDetector.release(stepMs: Long = 20) {
         onSample(sample(t, 1f, accel = floatArrayOf(5f, 2f, 3f)))
         t += stepMs
@@ -68,6 +78,131 @@ class ShotCycleDetectorTest {
         val detector = detector(analyzer = BowMovementAnalyzer(), afterReleaseMs = 3_000, maxDrawMs = maxDrawMs)
         samples.forEach(detector::onSample)
         return detectedShots.single()
+    }
+
+    private val lost = mutableListOf<ShotCycleDetector.LostShot>()
+
+    private fun gapDetector() = ShotCycleDetector(
+        quickAnalyzer, afterReleaseMs = 400, onShotLostInGap = { lost.add(it) }, onShotDetected = { detectedShots.add(it) }
+    )
+
+    @Test
+    fun `a release lost in a link gap during the hold is reported once, with no shot`() {
+        val d = gapDetector()
+        d.feed(1_000, 0f)
+        d.feed(200, 30f)
+        val holdStart = t
+        d.feed(400, 1f)
+        val gapStart = t - 20
+        t += 1_500
+        val gapEnd = t
+        d.feedTipped(600, 40f)
+        d.feedTipped(2_000, 0f)
+        d.flush()
+
+        assertThat(detectedShots).isEmpty()
+        assertThat(lost).containsExactly(ShotCycleDetector.LostShot(holdStart, gapStart, gapEnd))
+    }
+
+    @Test
+    fun `a gap in the pause between the raise and the draw is not a lost shot`() {
+        val d = gapDetector()
+        d.feedTipped(500, 0f, deg = 60.0)
+        d.feed(1_000, 25f)
+        d.feed(400, 0f)
+        t += 1_500
+        d.feed(300, 30f)
+        d.feed(300, 1f)
+        d.release()
+        d.feed(600, 2f)
+        d.flush()
+
+        assertThat(detectedShots).hasSize(1)
+        assertThat(lost).isEmpty()
+    }
+
+    @Test
+    fun `a hold that goes on after a gap and ends in a release is a shot, not lost`() {
+        val d = gapDetector()
+        d.feed(200, 30f)
+        d.feed(300, 1f)
+        t += 1_500
+        d.feed(300, 1f)
+        d.release()
+        d.feed(600, 2f)
+
+        assertThat(detectedShots).hasSize(1)
+        assertThat(lost).isEmpty()
+    }
+
+    @Test
+    fun `a hold that goes on after a gap, then a release whose gyro crosses before its spike, is a shot, not lost`() {
+        val d = gapDetector()
+        d.feed(200, 30f)
+        d.feed(300, 1f)
+        t += 1_500
+        d.feed(300, 1f)
+        d.onSample(sample(t, 30f))
+        t += 20
+        d.release()
+        d.feed(600, 2f)
+
+        assertThat(detectedShots).hasSize(1)
+        assertThat(lost).isEmpty()
+    }
+
+    @Test
+    fun `a gap during the hold left unresolved is reported when recording stops`() {
+        val d = gapDetector()
+        d.feed(200, 30f)
+        d.feed(300, 1f)
+        t += 1_500
+        d.feedTipped(300, 1f)
+        d.flush()
+
+        assertThat(lost).hasSize(1)
+    }
+
+    @Test
+    fun `a gap in the follow-through, in the draw or while idle reports nothing`() {
+        val d = gapDetector()
+        d.feed(500, 0f)
+        t += 1_500
+        d.feed(200, 30f)
+        t += 1_500
+        d.feed(200, 30f)
+        d.feed(300, 1f)
+        d.release()
+        d.feed(100, 2f)
+        t += 1_500
+        d.feed(600, 2f)
+        d.flush()
+
+        assertThat(detectedShots).hasSize(1)
+        assertThat(lost).isEmpty()
+    }
+
+    @Test
+    fun `a gap whose first sample is the release shock is a shot, not lost`() {
+        val d = gapDetector()
+        d.feed(200, 30f)
+        d.feed(300, 1f)
+        t += 1_500
+        d.release()
+        d.feed(600, 2f)
+
+        assertThat(detectedShots).hasSize(1)
+        assertThat(lost).isEmpty()
+    }
+
+    @Test
+    fun `idle samples do not rerun the phase detection`() {
+        val detector = ShotCycleDetector(onShotDetected = { detectedShots.add(it) })
+        repeat(4_000) { detector.onSample(sample(it * 5L, gyro = if (it % 2 == 0) 19f else 0.5f)) }
+
+        assertThat(detector.phaseRuns).isEqualTo(0)
+        detector.onSample(sample(20_000, gyro = 25f))
+        assertThat(detector.phaseRuns).isEqualTo(1)
     }
 
     @Test

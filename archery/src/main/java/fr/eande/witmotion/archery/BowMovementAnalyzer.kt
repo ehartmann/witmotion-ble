@@ -6,19 +6,13 @@ import kotlin.math.acos
 import kotlin.math.sqrt
 
 /**
- * Analyzes bow movement from IMU samples to detect shot phases
- * and compute per-shot metrics (Mantis X8-style scoring).
+ * Analyzes bow movement from IMU samples to detect shot phases.
  *
  * Phase detection uses gyroscope magnitude:
  * - DRAW:   |gyro| > drawThreshold (bow being drawn)
  * - HOLD:   |gyro| < holdThreshold for > minHoldMs (stable aiming)
  * - RELEASE: |accel_spike| > releaseThreshold (string departure)
  * - FOLLOW_THROUGH: releaseDetectedMs + followThroughMs
- *
- * Scoring (0-100):
- * - Hold score: based on gyroscope std dev (lower = better)
- * - Release score: based on acceleration spike magnitude (lower = cleaner)
- * - Follow-through score: based on return to hold position
  */
 public class BowMovementAnalyzer(
     internal val holdThreshold: Float = 5f,        // °/s — below this = hold
@@ -43,28 +37,17 @@ public class BowMovementAnalyzer(
     internal val raiseLookBackMs: Long = ShotCycleDetector.RAISE_LOOK_BACK_MS
 ) {
 
-    public data class ShotAnalysis(
-        val phases: List<PhaseSegment>,
-        val metrics: BowMovementMetrics?
-    )
-
     public data class PhaseSegment(
         val phase: ShotPhase,
         val startIndex: Int,
         val endIndex: Int
     )
 
-    /**
-     * Analyze a sequence of IMU samples to detect phases and compute metrics.
-     * Samples must be sorted by timestamp.
-     */
-    public fun analyze(samples: List<ImuSample>): ShotAnalysis {
-        if (samples.size < 10) return ShotAnalysis(emptyList(), null)
-
-        val phases = detectPhases(samples)
-        val metrics = computeMetrics(samples, phases)
-
-        return ShotAnalysis(phases, metrics)
+    /** The metrics of a shot's [samples], sorted by timestamp; null under 10 samples or without a HOLD. */
+    internal fun metrics(samples: List<ImuSample>): BowMovementMetrics? {
+        if (samples.size < 10) return null
+        val hold = aimHold(detectPhases(samples)) ?: return null
+        return BowMovementMetrics(holdTimeMs = samples[hold.endIndex].timestamp - samples[hold.startIndex].timestamp)
     }
 
     /**
@@ -197,64 +180,6 @@ public class BowMovementAnalyzer(
         )
     }
 
-    /**
-     * Compute per-shot metrics from the detected phases.
-     */
-    public fun computeMetrics(samples: List<ImuSample>, phases: List<PhaseSegment>): BowMovementMetrics? {
-        val holdSegment = aimHold(phases) ?: return null
-        val releaseSegment = phases.find { it.phase == ShotPhase.RELEASE }
-        val ftSegment = phases.find { it.phase == ShotPhase.FOLLOW_THROUGH }
-
-        // Hold metrics
-        val holdSamples = samples.subList(holdSegment.startIndex, holdSegment.endIndex + 1)
-        val holdGyroValues = holdSamples.mapNotNull { it.gyroscope?.let { g -> gyroMagnitude(it) } }
-        val holdStdDev = stdDev(holdGyroValues)
-        val holdScore = (100f - holdStdDev * 20f).coerceIn(0f, 100f)
-
-        val holdTime = if (holdSamples.size >= 2) {
-            holdSamples.last().timestamp - holdSamples.first().timestamp
-        } else 0L
-
-        // Cant angle (mean roll during hold)
-        val cantAngle = circularMean(holdSamples.mapNotNull { it.euler?.get(0) })
-            .let { if (it.isNaN()) 0f else it }
-
-        // Release metrics
-        val releaseScore = if (releaseSegment != null) {
-            // A clean release has a sharp, brief spike then calm: 10 points per 20 ms above half the
-            // release threshold, whatever the sampling rate
-            var msAbove = 0L
-            for (i in releaseSegment.startIndex..minOf(releaseSegment.endIndex, samples.lastIndex)) {
-                if (i > 0 && accelJump(samples, i) > releaseAccelThreshold * 0.5f) {
-                    msAbove += minOf(samples[i].timestamp - samples[i - 1].timestamp, jumpWindowMs)
-                }
-            }
-            (100f - msAbove * 0.5f).coerceIn(0f, 100f)
-        } else 0f
-
-        // Follow-through metrics
-        val ftScore = if (ftSegment != null) {
-            val ftSamples = samples.subList(ftSegment.startIndex,
-                minOf(ftSegment.endIndex + 1, samples.size))
-            val ftGyroValues = ftSamples.mapNotNull { s -> s.gyroscope?.let { gyroMagnitude(s) } }
-            val ftStdDev = stdDev(ftGyroValues)
-            // Low movement after shot = good follow-through
-            (100f - ftStdDev * 15f).coerceIn(0f, 100f)
-        } else 0f
-
-        val totalScore = holdScore * 0.4f + releaseScore * 0.4f + ftScore * 0.2f
-
-        return BowMovementMetrics(
-            holdScore = holdScore,
-            releaseScore = releaseScore,
-            followThroughScore = ftScore,
-            totalScore = totalScore,
-            holdTimeMs = holdTime,
-            cantAngle = cantAngle,
-            holdStdDev = holdStdDev
-        )
-    }
-
     // --- Utilities ---
 
     /** Whether sample [i] starts a release: a spike now, or movement with a spike just ahead. */
@@ -383,6 +308,10 @@ public class BowMovementAnalyzer(
         return sum
     }
 
+    /** Angle between the mean gravity of samples [a] and of samples [b], in degrees; NaN when either has no acceleration. */
+    internal fun gravityAngleDeg(samples: List<ImuSample>, a: List<Int>, b: List<Int>): Float =
+        angleDeg(accelSum(samples, a, unit = true), accelSum(samples, b, unit = true))
+
     /** Angle between [a] and [b], in degrees; NaN when either is zero. */
     private fun angleDeg(a: FloatArray, b: FloatArray): Float {
         val cos = (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) / (norm(a) * norm(b))
@@ -390,13 +319,6 @@ public class BowMovementAnalyzer(
     }
 
     private fun norm(v: FloatArray) = sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
-
-    private fun stdDev(values: List<Float>): Float {
-        if (values.size < 2) return 0f
-        val mean = values.average().toFloat()
-        val variance = values.map { (it - mean) * (it - mean) }.average().toFloat()
-        return sqrt(variance)
-    }
 }
 
 /** The aim's HOLD: the one right before the first RELEASE, else the first HOLD (a pause after a raise is a HOLD too). */

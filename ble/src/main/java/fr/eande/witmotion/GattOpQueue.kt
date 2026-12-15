@@ -12,11 +12,12 @@ import android.util.Log
  * calls [next] from the in-flight op's completion callback, or until [OP_TIMEOUT_MS] has
  * passed: the stack sometimes loses a completion callback. A timeout is handed to [onTimeout]
  * (the owner drops the link, so the reconnect re-applies everything), or starts the next op
- * when there is none.
+ * when there is none. An op queued with [enqueueOptional] only starts the next op on its timeout.
  */
 internal class GattOpQueue(private val onTimeout: ((BluetoothGatt) -> Unit)? = null) {
-    private val ops = ArrayDeque<(BluetoothGatt) -> Boolean>()
+    private val ops = ArrayDeque<Pair<Boolean, (BluetoothGatt) -> Boolean>>()
     private var busy = false
+    private var inFlightOptional = false
     private var generation = 0
     private val handler by lazy { Handler(Looper.getMainLooper()) }
 
@@ -28,9 +29,14 @@ internal class GattOpQueue(private val onTimeout: ((BluetoothGatt) -> Unit)? = n
         generation++
     }
 
+    fun enqueue(gatt: BluetoothGatt, op: (BluetoothGatt) -> Boolean): Unit = add(gatt, false, op)
+
+    /** Like [enqueue], but a timeout of this op only starts the next one. */
+    fun enqueueOptional(gatt: BluetoothGatt, op: (BluetoothGatt) -> Boolean): Unit = add(gatt, true, op)
+
     @Synchronized
-    fun enqueue(gatt: BluetoothGatt, op: (BluetoothGatt) -> Boolean) {
-        ops.addLast(op)
+    private fun add(gatt: BluetoothGatt, optional: Boolean, op: (BluetoothGatt) -> Boolean) {
+        ops.addLast(optional to op)
         if (!busy) next(gatt)
     }
 
@@ -38,7 +44,7 @@ internal class GattOpQueue(private val onTimeout: ((BluetoothGatt) -> Unit)? = n
     @Synchronized
     fun next(gatt: BluetoothGatt) {
         while (true) {
-            val op = ops.removeFirstOrNull() ?: break
+            val (optional, op) = ops.removeFirstOrNull() ?: break
             val started = try {
                 op(gatt)
             } catch (e: Exception) {
@@ -47,6 +53,7 @@ internal class GattOpQueue(private val onTimeout: ((BluetoothGatt) -> Unit)? = n
             }
             if (started) {
                 busy = true
+                inFlightOptional = optional
                 val inFlight = ++generation
                 handler.postDelayed({ timeOut(gatt, inFlight) }, OP_TIMEOUT_MS)
                 return
@@ -60,7 +67,7 @@ internal class GattOpQueue(private val onTimeout: ((BluetoothGatt) -> Unit)? = n
     private fun timeOut(gatt: BluetoothGatt, inFlight: Int) {
         if (!busy || generation != inFlight) return
         Log.w(TAG, "GATT op got no completion in $OP_TIMEOUT_MS ms, moving on")
-        onTimeout?.invoke(gatt) ?: next(gatt)
+        if (inFlightOptional) next(gatt) else onTimeout?.invoke(gatt) ?: next(gatt)
     }
 
     private companion object {

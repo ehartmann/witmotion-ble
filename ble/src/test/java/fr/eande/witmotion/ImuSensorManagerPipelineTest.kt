@@ -53,6 +53,111 @@ class ImuSensorManagerPipelineTest {
     }
 
     @Test
+    fun `a frame split across two notifications gives its sample`() {
+        val samples = mutableListOf<ImuSample>()
+        h.manager.addSampleListener { samples += it }
+        h.connect()
+        val split = GattHarness.frame(2000)
+
+        h.notify(GattHarness.frame(1000) + split.copyOf(7))
+        h.notify(split.copyOfRange(7, 20) + GattHarness.frame(3000))
+
+        assertThat(samples.map { it.euler!![0] }).isInStrictOrder()
+        assertThat(samples).hasSize(3)
+        assertThat(h.manager.linkStats.value.combinedFrames).isEqualTo(3)
+        assertThat(h.manager.linkStats.value.skippedBytes).isEqualTo(0)
+    }
+
+    @Test
+    fun `a frame cut before a clock check starts is not completed in the timestamp format`() {
+        val samples = mutableListOf<ImuSample>()
+        h.manager.addSampleListener { samples += it }
+        h.connect()
+        h.notify(GattHarness.frame(1000) + GattHarness.frame(2000).copyOf(7))
+
+        h.manager.clockChecks.begin()
+        val timestampFrame = byteArrayOf(0x55, 0x61) + ByteArray(12) + GattHarness.int16(500) + GattHarness.int16(0)
+        h.notify(GattHarness.frame(2000).copyOfRange(7, 20) + timestampFrame)
+
+        assertThat(samples).hasSize(2)
+        assertThat(samples.last().sensorTimeMs).isEqualTo(500L)
+    }
+
+    @Test
+    fun `a frame cut at the end of a link is not completed by the next link`() {
+        val samples = mutableListOf<ImuSample>()
+        h.manager.addSampleListener { samples += it }
+        h.connect()
+        h.notify(GattHarness.frame(1000).copyOf(7))
+
+        h.discoverServices()
+        h.notify(GattHarness.frame(2000).copyOfRange(7, 20) + GattHarness.frame(3000))
+
+        assertThat(samples).hasSize(1)
+    }
+
+    @Test
+    fun `MTU 247 is requested after the notifications are enabled, and the settings wait for its answer`() {
+        every { h.gatt.requestMtu(247) } returns true
+        h.discoverServices()
+        h.descriptorWritten()
+
+        verify { h.gatt.requestMtu(247) }
+        assertThat(h.written).isEmpty()
+
+        h.manager.gattCallback.onMtuChanged(h.gatt, 247, BluetoothGatt.GATT_SUCCESS)
+        h.drain()
+        assertThat(h.written.map(::hex)).contains(hex(ImuSensorManager.UNLOCK))
+    }
+
+    @Test
+    fun `an MTU change the sensor asked for does not release the next command early`() {
+        every { h.gatt.requestMtu(247) } returns false
+        h.discoverServices()
+        h.descriptorWritten()
+        assertThat(h.written).hasSize(1)
+
+        h.manager.gattCallback.onMtuChanged(h.gatt, 247, BluetoothGatt.GATT_SUCCESS)
+        h.idle(500)
+
+        assertThat(h.written).hasSize(1)
+    }
+
+    @Test
+    fun `an MTU request with no answer is skipped after 2 s, and the link stays up`() {
+        every { h.gatt.requestMtu(247) } returns true
+        h.discoverServices()
+        h.descriptorWritten()
+        assertThat(h.written).isEmpty()
+
+        h.idle(2_100)
+
+        assertThat(h.written.map(::hex)).contains(hex(ImuSensorManager.UNLOCK))
+        verify(exactly = 0) { h.gatt.disconnect() }
+    }
+
+    @Test
+    fun `an MTU the stack already reported on this link is not requested again`() {
+        every { h.gatt.requestMtu(247) } returns true
+        h.manager.gattCallback.onConnectionStateChange(h.gatt, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_CONNECTED)
+        h.manager.gattCallback.onMtuChanged(h.gatt, 247, BluetoothGatt.GATT_SUCCESS)
+        h.manager.gattCallback.onServicesDiscovered(h.gatt, BluetoothGatt.GATT_SUCCESS)
+        h.descriptorWritten()
+
+        verify(exactly = 0) { h.gatt.requestMtu(any()) }
+        assertThat(h.written.map(::hex)).contains(hex(ImuSensorManager.UNLOCK))
+    }
+
+    @Test
+    fun `a refused MTU request does not hold the settings back`() {
+        every { h.gatt.requestMtu(247) } returns false
+        h.connect()
+
+        verify { h.gatt.requestMtu(247) }
+        assertThat(h.written.map(::hex)).contains(hex(ImuSensorManager.UNLOCK))
+    }
+
+    @Test
     fun `a failing sample listener does not starve the others`() {
         val recorded = mutableListOf<ImuSample>()
         h.manager.addSampleListener { error("closed DB") }
@@ -444,14 +549,19 @@ class ImuSensorManagerPipelineTest {
     }
 
     @Test
-    fun `a sample listener that keeps failing is logged once`() {
+    fun `a sample listener that keeps failing is logged at most every 10 s, and every failure is counted`() {
         h.manager.addSampleListener { error("closed DB") }
         h.connect()
         ShadowLog.clear()
+        fun failureLogs() = ShadowLog.getLogsForTag("ImuSensorManager").count { it.msg.startsWith("sample listener failed") }
 
         repeat(3) { h.notify(GattHarness.frame()) }
+        assertThat(failureLogs()).isEqualTo(1)
 
-        assertThat(ShadowLog.getLogsForTag("ImuSensorManager").count { it.type == android.util.Log.ERROR }).isEqualTo(1)
+        h.idle(10_000)
+        h.notify(GattHarness.frame())
+        assertThat(failureLogs()).isEqualTo(2)
+        assertThat(h.manager.linkStats.value.listenerFailures).isEqualTo(4)
     }
 
     @Test

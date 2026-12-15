@@ -41,15 +41,5 @@ public data class ShotBoundaries(
  */
 public data class ReleaseRotation(val amplitudeDeg: Float, val peakDps: Float, val stopMs: Long?)
 
-/**
- * Metrics computed for a single shot from IMU data.
- */
-public data class BowMovementMetrics(
-    val holdScore: Float,          // 0-100, stability during hold
-    val releaseScore: Float,       // 0-100, quality of release
-    val followThroughScore: Float, // 0-100, post-shot form
-    val totalScore: Float,         // weighted composite
-    val holdTimeMs: Long,          // duration at full draw
-    val cantAngle: Float,          // mean roll during hold (°)
-    val holdStdDev: Float          // gyroscope std dev during hold
-)
+/** Metrics of a single shot: [holdTimeMs] is the aim's HOLD, from its first to its last calm sample. */
+public data class BowMovementMetrics(val holdTimeMs: Long)

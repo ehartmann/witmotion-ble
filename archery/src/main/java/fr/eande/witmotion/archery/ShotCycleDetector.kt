@@ -14,8 +14,9 @@ import fr.eande.witmotion.ImuSample
  *
  * All limits are durations, so the behaviour does not depend on the sensor rate. While no draw is
  * in progress only the last [idleKeepMs] are kept, by default [RAISE_LOOK_BACK_MS]: the raise is looked
- * for that far before the draw start, and the shot keeps [RAISE_LEAD_MS] before it. This bounds memory and
- * the phase-detection cost over a long session. A raise too slow to read as a draw (under about 20°/s)
+ * for that far before the draw start, and the shot keeps [RAISE_LEAD_MS] before it. This bounds memory over a
+ * long session. An idle sample costs no phase detection; from a draw on, each sample detects the phases again over
+ * the window, at most [maxDrawMs] plus [idleKeepMs] long. A raise too slow to read as a draw (under about 20°/s)
  * must fit in [idleKeepMs] with its pause and the rest before it: a longer one reads unknown, and one
  * within [RAISE_LEAD_MS] of that limit has its samples start at the buffer's start.
  * When no release comes within [maxDrawMs] of the first draw (the bow handled without shooting, or
@@ -29,11 +30,17 @@ import fr.eande.witmotion.ImuSample
  * timestamps restart and the first new sample is already moving, DRAW is reported with no IDLE before it.
  * At low sample rates a transient DRAW of up to `releaseWindowMs` can be reported before RELEASE.
  *
+ * `onShotLostInGap` reports a [LostShot]: a link gap cut a HOLD before any release, and the HOLD did not
+ * end in a release (movement followed, the window was dropped, or recording stopped), and the bow just after the
+ * gap is more than `raiseEndTiltDeg` off its attitude in that HOLD. The release may have been in the gap, so the app
+ * can offer to add the arrow by hand; a let-down during the gap reads the same. A bow still up after the gap (the
+ * pause between a raise and the draw) is not reported, nor a release whose bow is back within that angle by then.
+ *
  * Thread safety: [onSample] and [flush] are synchronized to allow safe calls from
- * BLE callback and main threads respectively. `onPhase`, then `onShotDetected`, are called on the
- * thread that made the change (the BLE thread for [onSample]), after the lock is released: a slow
- * consumer delays that thread but may call back into the detector from another thread. `onShotDetected`
- * runs even if `onPhase` throws. Deliveries from two threads may arrive out of order: after [flush] the
+ * BLE callback and main threads respectively. `onPhase`, then `onShotLostInGap`, then `onShotDetected`, are
+ * called on the thread that made the change (the BLE thread for [onSample]), after the lock is released: a slow
+ * consumer delays that thread but may call back into the detector from another thread. Each runs even if an
+ * earlier one throws. Deliveries from two threads may arrive out of order: after [flush] the
  * detector is IDLE, but the consumer's last delivery may be an older phase, such as a HOLD computed on the
  * BLE thread just before, so reset the consumer's state when recording stops.
  */
@@ -43,6 +50,7 @@ public class ShotCycleDetector(
     private val maxDrawMs: Long = 30_000,
     private val idleKeepMs: Long = RAISE_LOOK_BACK_MS,
     private val onPhase: (LivePhase) -> Unit = {},
+    private val onShotLostInGap: (LostShot) -> Unit = {},
     private val onShotDetected: (DetectedShot) -> Unit
 ) {
     init {
@@ -62,6 +70,12 @@ public class ShotCycleDetector(
         val holdStartTimestamp: Long? = null,
         val releaseTimestamp: Long? = null
     )
+
+    /**
+     * A HOLD that a link gap cut, from [gapStartTimestamp] (the last sample before it) to [gapEndTimestamp]
+     * (the first after), and that did not end in a release: the release may have been in the gap.
+     */
+    public data class LostShot(val holdStartTimestamp: Long, val gapStartTimestamp: Long, val gapEndTimestamp: Long)
 
     public companion object {
         /** A shot's samples start this long before its raise, or at the oldest sample kept. */
@@ -107,7 +121,7 @@ public class ShotCycleDetector(
     internal var observer: Observer? = null
 
     private val lock = Any()
-    private val buffer = ArrayList<ImuSample>()
+    private val buffer = ArrayDeque<ImuSample>()
     private var shotStartIndex: Int? = null
     private var releaseSeen = false
     private var livePhase = ShotPhase.IDLE
@@ -115,21 +129,40 @@ public class ShotCycleDetector(
     private var reported = LivePhase(ShotPhase.IDLE, 0L)
     /** A HOLD begun before this time, the first sample after a link gap, is not live. */
     private var floorT = Long.MIN_VALUE
+    /** A HOLD a link gap cut, while it is not yet known whether a release or movement follows it. */
+    private var gapHold: LostShot? = null
+    /** A lost shot to deliver once the lock is released. */
+    private var lost: LostShot? = null
+
+    /** How many times the phases were detected over the buffer; for tests of the per-sample cost. */
+    internal var phaseRuns = 0
+        private set
 
     /** Samples held right now; for tests of the memory bound. */
     internal val bufferedSamples: Int get() = synchronized(lock) { buffer.size }
 
     public fun onSample(sample: ImuSample): Unit = locked { process(sample) }
 
-    /** Runs [step] under the lock, then the callbacks outside it; the shot is delivered even if `onPhase` throws. */
+    /** Runs [step] under the lock, then the callbacks outside it; each is delivered even if an earlier one throws. */
     private inline fun locked(step: () -> DetectedShot?) {
         var phase: LivePhase? = null
-        val shot = synchronized(lock) { step().also { phase = phaseChange() } }
+        var lostShot: LostShot? = null
+        val shot = synchronized(lock) {
+            step().also {
+                phase = phaseChange()
+                lostShot = lost
+                lost = null
+            }
+        }
         // The shot has already left the buffer: it would be lost for good
         try {
             phase?.let(onPhase)
         } finally {
-            shot?.let(onShotDetected)
+            try {
+                lostShot?.let(onShotLostInGap)
+            } finally {
+                shot?.let(onShotDetected)
+            }
         }
     }
 
@@ -162,15 +195,21 @@ public class ShotCycleDetector(
         if (gap) floorT = sample.timestamp
         buffer.add(sample)
         if (shotStartIndex == null) {
-            val keepFrom = buffer.indexOfFirst { sample.timestamp - it.timestamp <= idleKeepMs }
-            if (keepFrom > 0) buffer.subList(0, keepFrom).clear()
+            while (sample.timestamp - buffer.first().timestamp > idleKeepMs) buffer.removeFirst()
+            // Idle, every buffered sample stayed under the draw threshold: the phases are one IDLE until one does not
+            if (analyzer.gyroMagnitude(sample) <= analyzer.drawThreshold) {
+                livePhase = ShotPhase.IDLE
+                liveSince = sample.timestamp
+                return null
+            }
         }
 
-        val phases = analyzer.detectPhases(buffer)
+        val phases = analyzer.detectPhases(buffer).also { phaseRuns++ }
         updateLivePhase(sample, phases, gap)
         val start = shotStartIndex
             ?: phases.firstOrNull { it.phase == ShotPhase.DRAW }?.startIndex?.also { shotStartIndex = it }
             ?: return null
+        watchGapHold(phases, gap)
 
         val release = phases.firstOrNull { it.phase == ShotPhase.RELEASE && it.startIndex >= start }
         if (release == null) {
@@ -182,6 +221,42 @@ public class ShotCycleDetector(
             return emitShot(lastDrawStart(phases, release) ?: start, phases)
         }
         return null
+    }
+
+    /**
+     * Notes a HOLD that a link gap cuts before any release, and reports it lost once the segment after it is not
+     * a RELEASE (a DRAW only once it is older than `releaseWindowMs`, as it may still read RELEASE), or once the HOLD
+     * has left the buffer; [reset] reports one still open.
+     */
+    private fun watchGapHold(phases: List<BowMovementAnalyzer.PhaseSegment>, gap: Boolean) {
+        if (gap && !releaseSeen) {
+            val before = phases.first { it.endIndex >= buffer.size - 2 }
+            if (before.phase == ShotPhase.HOLD) {
+                gapHold = LostShot(buffer[before.startIndex].timestamp, buffer[buffer.size - 2].timestamp, buffer.last().timestamp)
+            }
+        }
+        val g = gapHold ?: return
+        val i = phases.indexOfFirst { buffer[it.endIndex].timestamp >= g.gapStartTimestamp }
+        val cut = i < 0 || buffer[phases[i].startIndex].timestamp > g.gapStartTimestamp
+        val next = phases.getOrNull(i + 1)
+        if (!cut && next == null) return
+        // A movement can still turn into a RELEASE while its spike may come within the analyzer's look-ahead
+        if (!cut && next!!.phase == ShotPhase.DRAW &&
+            buffer.last().timestamp - buffer[next.startIndex].timestamp <= analyzer.releaseWindowMs
+        ) return
+        if (cut || next?.phase != ShotPhase.RELEASE) reportUnlessStillUp(g)
+        gapHold = null
+    }
+
+    /**
+     * Reports [g] lost unless the bow, in the 100 ms after the gap, is within `raiseEndTiltDeg` of its attitude over
+     * the first second of the cut HOLD: still up, as in the pause between a raise and the draw, it was not shot.
+     * Without those samples, it is reported.
+     */
+    private fun reportUnlessStillUp(g: LostShot) {
+        val hold = buffer.indices.filter { buffer[it].timestamp in g.holdStartTimestamp..minOf(g.gapStartTimestamp, g.holdStartTimestamp + 999) }
+        val after = buffer.indices.filter { buffer[it].timestamp in g.gapEndTimestamp until g.gapEndTimestamp + 100 }
+        if (!(analyzer.gravityAngleDeg(buffer, hold, after) <= analyzer.raiseEndTiltDeg)) lost = g
     }
 
     /**
@@ -239,7 +314,7 @@ public class ShotCycleDetector(
         val shot = DetectedShot(
             samples = buffer.subList(start, buffer.size).toList(),
             // From the last draw: a still pause between the raise and the draw is not the aim's hold
-            metrics = analyzer.analyze(buffer.subList(drawStart, buffer.size)).metrics,
+            metrics = analyzer.metrics(buffer.subList(drawStart, buffer.size)),
             raiseStartTimestamp = raise,
             drawStartTimestamp = time(b?.drawStartIndex),
             holdStartTimestamp = time(b?.holdStartIndex),
@@ -250,6 +325,8 @@ public class ShotCycleDetector(
     }
 
     private fun reset() {
+        gapHold?.let(::reportUnlessStillUp)
+        gapHold = null
         livePhase = ShotPhase.IDLE
         if (buffer.isNotEmpty()) liveSince = buffer.last().timestamp
         floorT = Long.MIN_VALUE

@@ -33,10 +33,8 @@ class BowMovementAnalyzerTest {
     )
 
     @Test
-    fun `too few samples returns empty analysis`() {
-        val result = analyzer.analyze(listOf(sample(0), sample(1)))
-        assertThat(result.phases).isEmpty()
-        assertThat(result.metrics).isNull()
+    fun `too few samples have no metrics`() {
+        assertThat(analyzer.metrics(listOf(sample(0), sample(1)))).isNull()
     }
 
     @Test
@@ -180,10 +178,10 @@ class BowMovementAnalyzerTest {
         // FOLLOW-THROUGH
         repeat(15) { samples.add(sample(t, gyro = floatArrayOf(3f, 0f, 0f))); t += 20 }
 
-        val analysis = analyzer.analyze(samples)
+        val phases = analyzer.detectPhases(samples)
 
-        assertThat(analysis.phases).isNotEmpty()
-        val phaseTypes = analysis.phases.map { it.phase }.toSet()
+        assertThat(phases).isNotEmpty()
+        val phaseTypes = phases.map { it.phase }.toSet()
         assertThat(phaseTypes).contains(ShotPhase.DRAW)
         assertThat(phaseTypes).contains(ShotPhase.HOLD)
     }
@@ -209,46 +207,7 @@ class BowMovementAnalyzerTest {
         // FOLLOW-THROUGH
         repeat(15) { samples.add(sample(t, gyro = floatArrayOf(2f, 0f, 0f))); t += 20 }
 
-        val analysis = analyzer.analyze(samples)
-        val metrics = analysis.metrics
-
-        assertThat(metrics).isNotNull()
-        assertThat(metrics!!.holdScore).isGreaterThan(0f)
-        assertThat(metrics.holdScore).isAtMost(100f)
-        assertThat(metrics.totalScore).isGreaterThan(0f)
-        assertThat(metrics.cantAngle).isWithin(0.5f).of(2f)
-        assertThat(metrics.holdTimeMs).isGreaterThan(0L)
-    }
-
-    @Test
-    fun `hold score decreases with more gyro noise`() {
-        val stableSamples = mutableListOf<ImuSample>()
-        val noisySamples = mutableListOf<ImuSample>()
-        var t = 0L
-
-        // Both start with draw
-        repeat(10) {
-            stableSamples.add(sample(t, gyro = floatArrayOf(30f, 0f, 0f)))
-            noisySamples.add(sample(t, gyro = floatArrayOf(30f, 0f, 0f)))
-            t += 20
-        }
-
-        // Stable hold (constant low gyro → low std dev)
-        // Noisy hold (varying gyro → high std dev, but all below holdThreshold)
-        repeat(30) { i ->
-            stableSamples.add(sample(t, gyro = floatArrayOf(0.5f, 0f, 0f)))
-            // Alternate between 1 and 4 °/s to create variance
-            val noise = if (i % 2 == 0) 1f else 4f
-            noisySamples.add(sample(t, gyro = floatArrayOf(noise, 0f, 0f)))
-            t += 20
-        }
-
-        val stableAnalysis = analyzer.analyze(stableSamples)
-        val noisyAnalysis = analyzer.analyze(noisySamples)
-
-        assertThat(stableAnalysis.metrics).isNotNull()
-        assertThat(noisyAnalysis.metrics).isNotNull()
-        assertThat(stableAnalysis.metrics!!.holdScore).isGreaterThan(noisyAnalysis.metrics!!.holdScore)
+        assertThat(analyzer.metrics(samples)!!.holdTimeMs).isEqualTo(580L)
     }
 
     @Test
@@ -264,52 +223,5 @@ class BowMovementAnalyzerTest {
     fun `release jump during a calm hold stays small`() {
         val samples = (0..100).map { sample(time = it * 10L) }
         assertThat(analyzer.releaseJumpG(samples, 50)).isLessThan(0.1f)
-    }
-
-    @Test
-    fun `release score of the same release stays within 15 points at 50, 100 and 200 Hz`() {
-        val scores = listOf(20L, 10L, 5L).map { period ->
-            val samples = mutableListOf<ImuSample>()
-            var t = 0L
-            while (t < 300) { samples += sample(t, gyro = floatArrayOf(25f, 0f, 0f)); t += period }
-            while (t < 700) { samples += sample(t, gyro = floatArrayOf(1f, 0f, 0f)); t += period }
-            val start = t
-            // 8 g in 20 ms, held 40 ms, back in 20 ms
-            while (t < start + 400) {
-                val dt = (t - start).toFloat()
-                val z = when {
-                    dt <= 20f -> 1f + 8f * dt / 20f
-                    dt <= 60f -> 9f
-                    dt <= 80f -> 9f - 8f * (dt - 60f) / 20f
-                    else -> 1f
-                }
-                samples += sample(t, gyro = floatArrayOf(1f, 0f, 0f), accel = floatArrayOf(0f, 0f, z))
-                t += period
-            }
-            analyzer.computeMetrics(samples, analyzer.detectPhases(samples))!!.releaseScore
-        }
-
-        assertThat(scores.max() - scores.min()).isAtMost(15f)
-    }
-
-    @Test
-    fun `a link gap just before the release start does not zero the release score`() {
-        fun score(gapMs: Long): Float {
-            val samples = mutableListOf<ImuSample>()
-            var t = 0L
-            while (t < 300) { samples += sample(t, gyro = floatArrayOf(25f, 0f, 0f)); t += 10 }
-            while (t < 700) { samples += sample(t, gyro = floatArrayOf(1f, 0f, 0f)); t += 10 }
-            val start = t + gapMs - 10
-            t = start + 10
-            while (t < start + 400) {
-                val dt = (t - start).toFloat()
-                val z = if (dt <= 20f) 1f + 8f * dt / 20f else if (dt <= 60f) 9f else if (dt <= 80f) 9f - 8f * (dt - 60f) / 20f else 1f
-                samples += sample(t, gyro = floatArrayOf(1f, 0f, 0f), accel = floatArrayOf(0f, 0f, z))
-                t += 10
-            }
-            return analyzer.computeMetrics(samples, analyzer.detectPhases(samples))!!.releaseScore
-        }
-
-        assertThat(score(gapMs = 200)).isAtLeast(score(gapMs = 0) - 20f)
     }
 }

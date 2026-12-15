@@ -1,12 +1,12 @@
 # witmotion-ble
 
-Android library for the **WitMotion WT9011DCL** Bluetooth LE IMU, shared by
-Witness (sensor logger app) and Archer Companion.
+Android library for the **WitMotion WT9011DCL** Bluetooth LE IMU, used by
+Witness (archery training app).
 
 | Module | Package | Content |
 |---|---|---|
 | `:ble` | `fr.eande.witmotion` | Scan, connect, auto-reconnect, registered sensors, frame parser, commands (output rate, calibration) |
-| `:archery` | `fr.eande.witmotion.archery` | Shot phase detection, shot cycle detection, shot scoring and error classification, `ShotTraceView`, `ShotComparisonView` and `ShotComparison` (shot-to-shot consistency) |
+| `:archery` | `fr.eande.witmotion.archery` | Shot phase detection, shot cycle detection and boundaries, release jump and rotation, detection diagnostics |
 
 ## Usage
 
@@ -34,7 +34,7 @@ dependencyResolutionManagement {
 }
 
 // app/build.gradle.kts
-implementation("fr.eande.witmotion:archery:0.9.1") // pulls :ble; or fr.eande.witmotion:ble alone
+implementation("fr.eande.witmotion:archery:0.10.0") // pulls :ble; or fr.eande.witmotion:ble alone
 ```
 
 To develop an app against a local checkout instead, add to its `settings.gradle.kts`
@@ -44,12 +44,12 @@ and build with `-Pwitmotion.local`; the included build then needs the same AGP v
 ### Releasing
 
 ```bash
-git tag v0.9.1 && git push origin v0.9.1
+git tag v0.10.0 && git push origin v0.10.0
 ```
 
 The Release workflow runs the unit tests and lint, builds the AARs with that version and creates
 the release, its notes listing the commits since the previous tag. Locally:
-`./gradlew publishAllPublicationsToReleaseRepository -PlibVersion=0.9.1` writes the same
+`./gradlew publishAllPublicationsToReleaseRepository -PlibVersion=0.10.0` writes the same
 files to `build/release-repo/`.
 
 ### API
@@ -98,6 +98,7 @@ table, maybe 20) is detected and logged (`Timestamp frames are N bytes`).
 ```kotlin
 val detector = ShotCycleDetector(
     onPhase = { live -> /* LivePhase(phase, sinceTimestamp): once per change */ },
+    onShotLostInGap = { lost -> /* LostShot: a link gap cut a hold that no release followed; offer to add the arrow */ },
     onShotDetected = { shot -> /* DetectedShot: samples from RAISE_LEAD_MS (1 s) before the raise, boundary timestamps */ }
 )
 val b = analyzer.shotBoundaries(samples)        // ShotBoundaries: raise, draw, hold, release indices; null without them
@@ -112,6 +113,11 @@ two threads (`onSample`, `flush`) may arrive out of order: after `flush` the det
 last delivery may be an older phase (a HOLD from the BLE thread), so reset the consumer's state when
 recording stops. HOLD means calm after a movement, not aiming: a lowered bow at rest also reads HOLD,
 so check the tilt.
+
+**Limitation, long holds:** with the default `maxDrawMs` (30 s, counted from the first draw of the
+window), a draw and hold that together last longer is abandoned and gives no shot, for example a 2.5 s
+draw then a 28 s hold. A caller may pass a larger `maxDrawMs`, at the cost of more work per sample while
+a window is open (each sample detects the phases over the whole window).
 
 `ImuAutoConnector` also reconnects, up to three times, after an unexpected disconnect, unless `keep` is active: then it issues pending connects to the kept sensor without limit, with a scan filtered on its address that turns into a direct connect as soon as the sensor is seen (continuous for 2 minutes after a drop, then 10 s after each renewal; a scan another component starts meanwhile returns early and sees only the kept sensor until the keeper's scan ends), and `reconnectEvents` reports `Started` on each drop and `Succeeded` when the link is back, never `Exhausted`. Its
 scans are filtered on the registered sensors, so they keep running with the screen off.
@@ -206,8 +212,12 @@ issued while another one is in flight.
 
 From 50 Hz on, the sensor sends a notification about every 40 ms and packs the frames
 sampled meanwhile into it: 2 at 50 Hz, 4 at 100 Hz (the manual: "50Hz~200Hz data package
-transmission"; the MTU of 247 the sensor requests leaves room for them). The library makes
-one sample per `55 61` frame and dates it on a regular clock: the previous sample plus one
+transmission"; the MTU of 247 the sensor requests leaves room for them, and the library
+asks for 247 too once the notifications are enabled, going on without it when the stack
+refuses or does not answer within 2 s, and not asking when the sensor's exchange was already reported). A frame cut by the
+end of a notification is kept, up to 19 bytes from its header, and completed by the next
+notification of the same link; it is taken only when a header or the end of that notification
+follows it. The library makes one sample per `55 61` frame and dates it on a regular clock: the previous sample plus one
 sampling period, pulled an eighth of the way toward the time its arrival implies (the last
 frame of a notification at reception, each earlier one a period before), at least half a
 period after the previous sample, and restarted at the arrival times after a link gap of over
@@ -224,6 +234,20 @@ latency the stack reports through the hidden `BluetoothGattCallback.onConnection
 (as Nordic's Android-BLE-Library does) and the rate register read back.
 
 ## Changelog
+
+### 0.10.0
+
+Drops the `:archery` API no app uses: Witness is the only consumer. **Breaking:** the removed symbols below fail to compile; code that used none of them only needs a recompile (`BowMovementMetrics` and the `ShotCycleDetector` constructor change shape, so this release is **not binary-compatible**). Adds `onShotLostInGap`.
+
+- **Removed:** `ShotErrorClassifier` (with `ShotError` and `ClassificationResult`), `ShotComparison` (with `Summary`), `ShotComparisonView` (with `ShotTrace`), `LiveAim` (with `Point`), `LiveAimView` and `ShotTraceView` (with `TracePoint`, `samplesToTrace`, `setTrace`, `startReplay`, `stopReplay`).
+- **Removed:** the movement scores: `BowMovementAnalyzer.analyze`, `BowMovementAnalyzer.computeMetrics`, `BowMovementAnalyzer.ShotAnalysis`, and the `BowMovementMetrics` fields `holdScore`, `releaseScore`, `followThroughScore`, `totalScore`, `cantAngle` and `holdStdDev`. `BowMovementMetrics` keeps `holdTimeMs`, unchanged, and `DetectedShot.metrics` is still null exactly when it was.
+- **New:** `ShotCycleDetector(onShotLostInGap = ...)` and `ShotCycleDetector.LostShot(holdStartTimestamp, gapStartTimestamp, gapEndTimestamp)`. A link gap (over 1 s without samples) that cuts a HOLD before any release, when that HOLD then ends in movement rather than a release, is dropped with its window, or is still open when the window is dropped or `flush()` runs, is reported once, unless the bow in the 100 ms after the gap is within `raiseEndTiltDeg` (10°) of its attitude over the first second of that HOLD (still up: the pause between a raise and the draw; a release whose bow is back near that attitude by the gap's end is therefore not reported). A movement after the gap is judged only once it is older than the 200 ms release look-ahead, so a release whose gyro crosses before its spike stays a shot. The release may have been in the gap, and the detector, as before, emits no shot for it. A let-down during the gap reads the same. The new parameter comes before `onShotDetected` and defaults to nothing, so calls by name or with a trailing lambda compile unchanged. The callback runs after `onPhase` and before `onShotDetected`, outside the lock; each runs even if an earlier one throws. Phase and shot deliveries are unchanged.
+- **New:** `LinkStats.listenerFailures`, the calls to a sample listener that threw on this link. A failing listener is now logged again at most every 10 s with that count, where before only its first failure was logged and the later ones went unseen. A throwing listener still does not stop the others.
+- **Build:** AGP 9.5.3, as the app, so `-Pwitmotion.local` can include this build again.
+- **Known limitation, unchanged:** with the default `maxDrawMs` (30 s from the window's first draw), a draw and hold longer than that is abandoned and gives no shot (for example a 2.5 s draw then a 28 s hold, measured on 0.9.1: 27 s still gives the shot). Not fixed: a lowered bow at rest also reads HOLD, so keeping the window open through a hold would leave it unbounded. A caller may pass a larger `maxDrawMs`, at the cost of more work per sample while a window is open.
+- **Performance:** an idle sample (no draw in progress) no longer reruns the phase detection over the 10 s buffer: it costs O(1). From a draw on, each sample still detects the phases over the window (at most `maxDrawMs` plus `idleKeepMs`). Deliveries are unchanged, checked against 0.9.1 on long seeded streams.
+- **Fix:** a frame split across two notifications is reassembled instead of dropped: the parser keeps the cut frame's start (under 20 bytes, from its `0x55` header) and completes it with the next notification of the same link, taking it only when a header or the end of the data follows. `linkStats.skippedBytes` no longer counts a cut frame that the next notification completes.
+- **Behaviour change:** after enabling the notifications, the manager requests an MTU of 247 (the size the sensor asks for itself), so a stack that missed the sensor's request still gets packed frames whole. The settings writes wait for the answer; a refused request is skipped at once and an unanswered one after 2 s, without dropping the link. When the stack already reported an MTU on this link (the sensor's own exchange), nothing is requested. Otherwise an MTU exchange the sensor starts itself does not advance the write queue, except one that lands while our request is in flight, which cannot be told from our answer.
 
 ### 0.9.1
 
@@ -336,7 +360,7 @@ Scores change with L5, the API changes with L6 and L9; the rest are fixes.
 ./gradlew testDebugUnitTest lintDebug
 ```
 
-JDK 21, AGP 9.5.1, Kotlin 2.4.21, compileSdk 36, minSdk 26.
+JDK 21, AGP 9.5.3, Kotlin 2.4.21, compileSdk 36, minSdk 26.
 
 ## References
 

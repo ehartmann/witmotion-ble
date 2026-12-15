@@ -97,6 +97,8 @@ public class ImuSensorManager(private val context: Context) {
         internal const val PROBE_TIMEOUT_MS = 1_000L
         // WitMotion's SDK waits 100 ms after the unlock and after each config write
         private const val COMMAND_SPACING_MS = 100L
+        private const val MTU = 247
+        private const val LISTENER_LOG_INTERVAL_MS = 10_000L
 
         // WitMotion device-config commands: [0xFF] [0xAA] [RegAddr] [DataL] [DataH].
         // 0x69/0xB588 unlocks config writes; the output rate commands are in OutputRate.
@@ -173,7 +175,9 @@ public class ImuSensorManager(private val context: Context) {
          * so the flag stays true for that sensor address, on every link-up, until [acknowledgeRestart] or the end of
          * the process. A restart is invisible to the manager.
          */
-        val restartNeeded: Boolean = false
+        val restartNeeded: Boolean = false,
+        /** Calls to a sample listener that threw, on this link; each failing listener is logged at most every 10 s. */
+        val listenerFailures: Long = 0
     )
 
     /** What [readInfo] got; null where no reply came. */
@@ -233,10 +237,19 @@ public class ImuSensorManager(private val context: Context) {
     /** Both swapped together, so a reset can never meet a delivery's half-updated pair. */
     private class RecordingClock(val start: Long, val lastSample: Long)
     private val recordingClock = AtomicReference(RecordingClock(0L, Long.MIN_VALUE))
-    private val failedListeners: MutableSet<Any> = ConcurrentHashMap.newKeySet()
+    /** When each failing sample listener was last logged. */
+    private val failedListeners = ConcurrentHashMap<Any, Long>()
     @Volatile private var streamSeen = false
     @Volatile private var notifyCccd: BluetoothGattDescriptor? = null
     @Volatile private var lastPacketAt = 0L
+    /** The start of a frame the last notification cut, completed by the next one. */
+    @Volatile private var frameRest = ByteArray(0)
+    /** Whether [frameRest] was cut in the timestamp format: a rest of the other format is dropped. */
+    @Volatile private var frameRestTimestamps = false
+    /** Our MTU request is in flight: the stack also reports the exchange the sensor starts itself. */
+    @Volatile private var mtuRequested = false
+    /** The stack reported an MTU on this link before our request: it is not asked again. */
+    @Volatile private var mtuReported = false
     @Volatile private var streamWatched = false
     @Volatile private var probedGatt: BluetoothGatt? = null
     @Volatile private var discoveryRetried = false
@@ -624,6 +637,9 @@ public class ImuSensorManager(private val context: Context) {
                     rateRewritten = false
                     streamSeen = false
                     lastSampleAt = null
+                    frameRest = ByteArray(0)
+                    mtuRequested = false
+                    mtuReported = false
                     stopStreamWatch()
                     if (pendingConnect) {
                         pendingConnect = false
@@ -721,6 +737,19 @@ public class ImuSensorManager(private val context: Context) {
                     g.writeDescriptor(cccd)
                 }
             }
+            // The sensor asks for 247 itself; asking too covers a stack that missed it. Refused or unanswered, the queue moves on.
+            gattOps.enqueueOptional(gatt) { g -> !mtuReported && g.requestMtu(MTU).also { mtuRequested = it } }
+        }
+
+        override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
+            Log.d(TAG, "MTU $mtu (status=$status)")
+            if (this@ImuSensorManager.gatt != gatt) return
+            if (!mtuRequested) {
+                if (status == BluetoothGatt.GATT_SUCCESS) mtuReported = true
+                return
+            }
+            mtuRequested = false
+            gattOps.next(gatt)
         }
 
         override fun onDescriptorWrite(gatt: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
@@ -793,7 +822,15 @@ public class ImuSensorManager(private val context: Context) {
                 gatt?.let { if (_connectionState.value == ConnectionState.CONNECTING) markConnected(it) }
             }
             val check = clockChecks.collector
-            val (packets, counts, registers) = ImuDataParser.parseCounting(data, timestamps = check != null)
+            val timestamps = check != null
+            val carried = if (frameRestTimestamps == timestamps) frameRest else ByteArray(0)
+            val (packets, counts, registers, rest) = ImuDataParser.parseCounting(
+                if (carried.isEmpty()) data else carried + data,
+                timestamps = timestamps,
+                resyncing = carried.isNotEmpty()
+            )
+            frameRest = rest
+            frameRestTimestamps = timestamps
             if (check != null) {
                 check.add(packets.mapNotNull { it.sensorMs }, SystemClock.elapsedRealtime())
                 if (counts.timestampFrameSize != 0 && !timestampSizeLogged) {
@@ -842,7 +879,13 @@ public class ImuSensorManager(private val context: Context) {
                 samples.forEach { sample ->
                     sampleListeners.forEach { listener ->
                         runCatching { listener(sample) }.onFailure {
-                            if (failedListeners.add(listener)) Log.e(TAG, "sample listener failed (further failures not logged)", it)
+                            _linkStats.update { s -> s.copy(listenerFailures = s.listenerFailures + 1) }
+                            val now = SystemClock.elapsedRealtime()
+                            val last = failedListeners[listener]
+                            if (last == null || now - last >= LISTENER_LOG_INTERVAL_MS) {
+                                failedListeners[listener] = now
+                                Log.e(TAG, "sample listener failed (${_linkStats.value.listenerFailures} failures on this link)", it)
+                            }
                         }
                     }
                 }
