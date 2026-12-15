@@ -509,14 +509,19 @@ class ImuSensorManagerPipelineTest {
     }
 
     @Test
-    fun `a sample listener that keeps failing is logged once`() {
+    fun `a sample listener that keeps failing is logged at most every 10 s, and every failure is counted`() {
         h.manager.addSampleListener { error("closed DB") }
         h.connect()
         ShadowLog.clear()
+        fun failureLogs() = ShadowLog.getLogsForTag("ImuSensorManager").count { it.msg.startsWith("sample listener failed") }
 
         repeat(3) { h.notify(GattHarness.frame()) }
+        assertThat(failureLogs()).isEqualTo(1)
 
-        assertThat(ShadowLog.getLogsForTag("ImuSensorManager").count { it.type == android.util.Log.ERROR }).isEqualTo(1)
+        h.idle(10_000)
+        h.notify(GattHarness.frame())
+        assertThat(failureLogs()).isEqualTo(2)
+        assertThat(h.manager.linkStats.value.listenerFailures).isEqualTo(4)
     }
 
     @Test

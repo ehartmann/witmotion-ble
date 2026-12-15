@@ -98,6 +98,7 @@ public class ImuSensorManager(private val context: Context) {
         // WitMotion's SDK waits 100 ms after the unlock and after each config write
         private const val COMMAND_SPACING_MS = 100L
         private const val MTU = 247
+        private const val LISTENER_LOG_INTERVAL_MS = 10_000L
 
         // WitMotion device-config commands: [0xFF] [0xAA] [RegAddr] [DataL] [DataH].
         // 0x69/0xB588 unlocks config writes; the output rate commands are in OutputRate.
@@ -174,7 +175,9 @@ public class ImuSensorManager(private val context: Context) {
          * so the flag stays true for that sensor address, on every link-up, until [acknowledgeRestart] or the end of
          * the process. A restart is invisible to the manager.
          */
-        val restartNeeded: Boolean = false
+        val restartNeeded: Boolean = false,
+        /** Calls to a sample listener that threw, on this link; each failing listener is logged at most every 10 s. */
+        val listenerFailures: Long = 0
     )
 
     /** What [readInfo] got; null where no reply came. */
@@ -234,7 +237,8 @@ public class ImuSensorManager(private val context: Context) {
     /** Both swapped together, so a reset can never meet a delivery's half-updated pair. */
     private class RecordingClock(val start: Long, val lastSample: Long)
     private val recordingClock = AtomicReference(RecordingClock(0L, Long.MIN_VALUE))
-    private val failedListeners: MutableSet<Any> = ConcurrentHashMap.newKeySet()
+    /** When each failing sample listener was last logged. */
+    private val failedListeners = ConcurrentHashMap<Any, Long>()
     @Volatile private var streamSeen = false
     @Volatile private var notifyCccd: BluetoothGattDescriptor? = null
     @Volatile private var lastPacketAt = 0L
@@ -864,7 +868,13 @@ public class ImuSensorManager(private val context: Context) {
                 samples.forEach { sample ->
                     sampleListeners.forEach { listener ->
                         runCatching { listener(sample) }.onFailure {
-                            if (failedListeners.add(listener)) Log.e(TAG, "sample listener failed (further failures not logged)", it)
+                            _linkStats.update { s -> s.copy(listenerFailures = s.listenerFailures + 1) }
+                            val now = SystemClock.elapsedRealtime()
+                            val last = failedListeners[listener]
+                            if (last == null || now - last >= LISTENER_LOG_INTERVAL_MS) {
+                                failedListeners[listener] = now
+                                Log.e(TAG, "sample listener failed (${_linkStats.value.listenerFailures} failures on this link)", it)
+                            }
                         }
                     }
                 }
