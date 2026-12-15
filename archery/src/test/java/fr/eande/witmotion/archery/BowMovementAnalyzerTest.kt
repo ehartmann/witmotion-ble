@@ -33,6 +33,30 @@ class BowMovementAnalyzerTest {
     )
 
     @Test
+    fun `phases resumed sample by sample match a full detection at every length`() {
+        var releases = 0
+        repeat(300) { seed ->
+            val rnd = kotlin.random.Random(seed)
+            val samples = ArrayList<ImuSample>()
+            var t = 0L
+            repeat(200) {
+                val gyro = when (rnd.nextInt(10)) { 0 -> 40f; 1 -> 25f; 2 -> 8f; else -> rnd.nextFloat() * 4 }
+                val accel = if (rnd.nextInt(40) == 0) floatArrayOf(3f, 0f, 1f) else floatArrayOf(0f, 0f, 1f)
+                samples += sample(t, gyro = floatArrayOf(gyro, 0f, 0f), accel = accel)
+                t += 1L + rnd.nextLong(40)
+            }
+            val scan = PhaseScan()
+
+            for (n in 1..samples.size) {
+                val prefix = samples.subList(0, n)
+                assertThat(analyzer.detectPhases(prefix, scan)).isEqualTo(analyzer.detectPhases(prefix))
+            }
+            if (analyzer.detectPhases(samples).any { it.phase == ShotPhase.RELEASE }) releases++
+        }
+        assertThat(releases).isAtLeast(100)
+    }
+
+    @Test
     fun `too few samples have no metrics`() {
         assertThat(analyzer.metrics(listOf(sample(0), sample(1)))).isNull()
     }

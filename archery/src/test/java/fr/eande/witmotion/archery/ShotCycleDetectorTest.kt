@@ -220,6 +220,20 @@ class ShotCycleDetectorTest {
     }
 
     @Test
+    fun `a sample during a draw costs the phase detection of the release look-ahead, not of the window`() {
+        val detector = ShotCycleDetector(onShotDetected = { detectedShots.add(it) })
+        var n = 0
+        repeat(20) {
+            detector.feed(500, 30f)
+            detector.feed(500, 1f)
+            n += 50
+        }
+
+        assertThat(detectedShots).isEmpty()
+        assertThat(detector.phaseSteps).isAtMost(n * 15L)
+    }
+
+    @Test
     fun `a shot with a raise starts a second before it and carries its boundaries`() {
         // ShotBoundariesTest's blended raise and draw, after 2 s at rest
         val stream = stretch(0, 2_000, 0f) { 60.0 } + raiseToShot(2_000)

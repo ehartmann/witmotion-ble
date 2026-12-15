@@ -53,79 +53,84 @@ public class BowMovementAnalyzer(
     /**
      * Detect shot phases from gyroscope and accelerometer data.
      */
-    public fun detectPhases(samples: List<ImuSample>): List<PhaseSegment> {
-        val segments = mutableListOf<PhaseSegment>()
-        var currentPhase = ShotPhase.IDLE
-        var phaseStart = 0
-        var holdStartTime: Long? = null
-        var releaseTime: Long? = null
+    public fun detectPhases(samples: List<ImuSample>): List<PhaseSegment> = detectPhases(samples, PhaseScan())
 
-        for (i in samples.indices) {
-            val s = samples[i]
-            val gyroMag = gyroMagnitude(s)
-            val newPhase: ShotPhase
+    /**
+     * [detectPhases] resumed from [scan], which then stands at the first sample whose phase a later sample could still
+     * change (within [releaseWindowMs] of the last, the release look-ahead). [samples] must be the list [scan] went
+     * through, grown at its end only.
+     */
+    internal fun detectPhases(samples: List<ImuSample>, scan: PhaseScan): List<PhaseSegment> {
+        if (samples.isEmpty()) return emptyList()
+        val last = samples.last().timestamp
+        while (scan.next < samples.size && last - samples[scan.next].timestamp > releaseWindowMs) step(samples, scan)
+        val tail = scan.copy()
+        while (tail.next < samples.size) step(samples, tail)
+        tail.segments.add(PhaseSegment(tail.phase, tail.phaseStart, samples.size - 1))
+        return tail.segments
+    }
 
-            when (currentPhase) {
-                ShotPhase.IDLE, ShotPhase.RAISE -> {
-                    newPhase = if (gyroMag > drawThreshold) ShotPhase.DRAW else ShotPhase.IDLE
-                }
-                ShotPhase.DRAW -> {
-                    if (gyroMag < holdThreshold) {
-                        holdStartTime = s.timestamp
-                        newPhase = ShotPhase.HOLD
-                    } else {
-                        newPhase = ShotPhase.DRAW
-                    }
-                }
-                ShotPhase.HOLD -> {
-                    // A release is only accepted once the hold has been sustained for
-                    // at least minHoldMs. This is what the class doc always promised
-                    // ("HOLD: |gyro| < holdThreshold for > minHoldMs") but the code
-                    // never enforced: previously a momentary mid-draw pause (one
-                    // sub-threshold sample) followed by any >releaseAccel jolt flipped
-                    // straight to RELEASE, emitting a bogus shot cycle.
-                    val holdConfirmed = holdStartTime != null &&
-                        s.timestamp - holdStartTime >= minHoldMs
-                    if (holdConfirmed && isReleaseStart(samples, i)) {
-                        releaseTime = s.timestamp
-                        newPhase = ShotPhase.RELEASE
-                    } else if (gyroMag > drawThreshold) {
-                        // Movement resumed — false hold, back to draw
-                        holdStartTime = null
-                        newPhase = ShotPhase.DRAW
-                    } else {
-                        // Still holding (settling while within minHoldMs); ignore any
-                        // acceleration spike until the hold is confirmed.
-                        newPhase = ShotPhase.HOLD
-                    }
-                }
-                ShotPhase.RELEASE -> {
-                    newPhase = if (releaseTime != null && s.timestamp - releaseTime > followThroughMs) {
-                        ShotPhase.FOLLOW_THROUGH
-                    } else {
-                        ShotPhase.RELEASE
-                    }
-                }
-                ShotPhase.FOLLOW_THROUGH -> {
-                    newPhase = ShotPhase.FOLLOW_THROUGH
+    private fun step(samples: List<ImuSample>, scan: PhaseScan) {
+        val i = scan.next++
+        val s = samples[i]
+        val gyroMag = gyroMagnitude(s)
+        val newPhase: ShotPhase
+
+        when (scan.phase) {
+            ShotPhase.IDLE, ShotPhase.RAISE -> {
+                newPhase = if (gyroMag > drawThreshold) ShotPhase.DRAW else ShotPhase.IDLE
+            }
+            ShotPhase.DRAW -> {
+                if (gyroMag < holdThreshold) {
+                    scan.holdStartTime = s.timestamp
+                    newPhase = ShotPhase.HOLD
+                } else {
+                    newPhase = ShotPhase.DRAW
                 }
             }
-
-            if (newPhase != currentPhase) {
-                if (currentPhase != ShotPhase.IDLE || segments.isNotEmpty()) {
-                    segments.add(PhaseSegment(currentPhase, phaseStart, i - 1))
+            ShotPhase.HOLD -> {
+                // A release is only accepted once the hold has been sustained for
+                // at least minHoldMs. This is what the class doc always promised
+                // ("HOLD: |gyro| < holdThreshold for > minHoldMs") but the code
+                // never enforced: previously a momentary mid-draw pause (one
+                // sub-threshold sample) followed by any >releaseAccel jolt flipped
+                // straight to RELEASE, emitting a bogus shot cycle.
+                val holdStartTime = scan.holdStartTime
+                val holdConfirmed = holdStartTime != null &&
+                    s.timestamp - holdStartTime >= minHoldMs
+                if (holdConfirmed && isReleaseStart(samples, i)) {
+                    scan.releaseTime = s.timestamp
+                    newPhase = ShotPhase.RELEASE
+                } else if (gyroMag > drawThreshold) {
+                    // Movement resumed — false hold, back to draw
+                    scan.holdStartTime = null
+                    newPhase = ShotPhase.DRAW
+                } else {
+                    // Still holding (settling while within minHoldMs); ignore any
+                    // acceleration spike until the hold is confirmed.
+                    newPhase = ShotPhase.HOLD
                 }
-                currentPhase = newPhase
-                phaseStart = i
+            }
+            ShotPhase.RELEASE -> {
+                val releaseTime = scan.releaseTime
+                newPhase = if (releaseTime != null && s.timestamp - releaseTime > followThroughMs) {
+                    ShotPhase.FOLLOW_THROUGH
+                } else {
+                    ShotPhase.RELEASE
+                }
+            }
+            ShotPhase.FOLLOW_THROUGH -> {
+                newPhase = ShotPhase.FOLLOW_THROUGH
             }
         }
 
-        // Close last segment
-        if (phaseStart < samples.size) {
-            segments.add(PhaseSegment(currentPhase, phaseStart, samples.size - 1))
+        if (newPhase != scan.phase) {
+            if (scan.phase != ShotPhase.IDLE || scan.segments.isNotEmpty()) {
+                scan.segments.add(PhaseSegment(scan.phase, scan.phaseStart, i - 1))
+            }
+            scan.phase = newPhase
+            scan.phaseStart = i
         }
-
-        return segments
     }
 
     /**
@@ -325,4 +330,23 @@ public class BowMovementAnalyzer(
 internal fun aimHold(phases: List<BowMovementAnalyzer.PhaseSegment>): BowMovementAnalyzer.PhaseSegment? {
     val r = phases.indexOfFirst { it.phase == ShotPhase.RELEASE }
     return phases.getOrNull(r - 1)?.takeIf { it.phase == ShotPhase.HOLD } ?: phases.find { it.phase == ShotPhase.HOLD }
+}
+
+/** Where [BowMovementAnalyzer.detectPhases] stands after its first [next] samples. */
+internal class PhaseScan {
+    val segments = mutableListOf<BowMovementAnalyzer.PhaseSegment>()
+    var phase = ShotPhase.IDLE
+    var phaseStart = 0
+    var holdStartTime: Long? = null
+    var releaseTime: Long? = null
+    var next = 0
+
+    fun copy() = PhaseScan().also {
+        it.segments += segments
+        it.phase = phase
+        it.phaseStart = phaseStart
+        it.holdStartTime = holdStartTime
+        it.releaseTime = releaseTime
+        it.next = next
+    }
 }
