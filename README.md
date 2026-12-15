@@ -34,7 +34,7 @@ dependencyResolutionManagement {
 }
 
 // app/build.gradle.kts
-implementation("fr.eande.witmotion:archery:0.10.0") // pulls :ble; or fr.eande.witmotion:ble alone
+implementation("fr.eande.witmotion:archery:0.10.1") // pulls :ble; or fr.eande.witmotion:ble alone
 ```
 
 To develop an app against a local checkout instead, add to its `settings.gradle.kts`
@@ -44,12 +44,12 @@ and build with `-Pwitmotion.local`; the included build then needs the same AGP v
 ### Releasing
 
 ```bash
-git tag v0.10.0 && git push origin v0.10.0
+git tag v0.10.1 && git push origin v0.10.1
 ```
 
 The Release workflow runs the unit tests and lint, builds the AARs with that version and creates
 the release, its notes listing the commits since the previous tag. Locally:
-`./gradlew publishAllPublicationsToReleaseRepository -PlibVersion=0.10.0` writes the same
+`./gradlew publishAllPublicationsToReleaseRepository -PlibVersion=0.10.1` writes the same
 files to `build/release-repo/`.
 
 ### API
@@ -234,6 +234,13 @@ latency the stack reports through the hidden `BluetoothGattCallback.onConnection
 (as Nordic's Android-BLE-Library does) and the rate register read back.
 
 ## Changelog
+
+### 0.10.1
+
+- **Performance:** from a draw on, the detector resumes the phase detection where the previous sample left it instead of running it again over the whole window: a sample costs the samples of the release look-ahead (200 ms), not the window (up to `maxDrawMs` plus `idleKeepMs`). Deliveries are unchanged: the 0.9.1 golden streams give the same deliveries, and the resumed phases equal a full detection at every length of 300 seeded streams.
+- **Fix:** an answer to the MTU request that comes after the request was given up (2 s) no longer releases the next settings write while the one in flight is unanswered: only an answer while the request itself is in flight advances the write queue. An exchange the sensor starts while our request is in flight still cannot be told from our answer.
+- **Fix:** a HOLD cut by a link gap and still open when the timestamps restart (`resetRecordingTimestamp`) is dropped instead of reported as a `LostShot`: its timestamps belong to the recording that ended.
+- **Behaviour change:** `LinkStats.listenerFailures` counts runs of failures: a sample listener that throws counts once, until a call to it succeeds (or the next link-up). Before, it counted every failed call, so a listener throwing on every sample updated `linkStats` on every sample. The log stays at most every 10 s per listener.
 
 ### 0.10.0
 

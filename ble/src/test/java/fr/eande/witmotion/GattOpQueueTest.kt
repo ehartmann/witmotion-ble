@@ -99,6 +99,18 @@ class GattOpQueueTest {
     }
 
     @Test
+    fun `complete releases the next op only when its op is the one in flight`() {
+        val mtu = op("mtu")
+        queue.enqueueOptional(gatt, mtu)
+        queue.enqueue(gatt, op("unlock"))
+        queue.enqueue(gatt, op("rate"))
+        idle(2_100) // mtu given up, unlock in flight
+
+        assertThat(queue.complete(gatt, mtu)).isFalse()
+        assertThat(ran).containsExactly("mtu", "unlock").inOrder()
+    }
+
+    @Test
     fun `an op that throws counts as not started`() {
         queue.enqueue(gatt) { ran += "throws"; error("DeadObjectException") }
         queue.enqueue(gatt, op("after"))

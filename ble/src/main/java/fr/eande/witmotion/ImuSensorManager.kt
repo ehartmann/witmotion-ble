@@ -176,7 +176,10 @@ public class ImuSensorManager(private val context: Context) {
          * the process. A restart is invisible to the manager.
          */
         val restartNeeded: Boolean = false,
-        /** Calls to a sample listener that threw, on this link; each failing listener is logged at most every 10 s. */
+        /**
+         * Runs of failures of a sample listener on this link: a listener that throws counts once, until a call to it
+         * succeeds. Each failing listener is logged at most every 10 s.
+         */
         val listenerFailures: Long = 0
     )
 
@@ -239,6 +242,8 @@ public class ImuSensorManager(private val context: Context) {
     private val recordingClock = AtomicReference(RecordingClock(0L, Long.MIN_VALUE))
     /** When each failing sample listener was last logged. */
     private val failedListeners = ConcurrentHashMap<Any, Long>()
+    /** The sample listeners whose last call on this link threw. */
+    private val failingListeners: MutableSet<Any> = ConcurrentHashMap.newKeySet()
     @Volatile private var streamSeen = false
     @Volatile private var notifyCccd: BluetoothGattDescriptor? = null
     @Volatile private var lastPacketAt = 0L
@@ -246,8 +251,6 @@ public class ImuSensorManager(private val context: Context) {
     @Volatile private var frameRest = ByteArray(0)
     /** Whether [frameRest] was cut in the timestamp format: a rest of the other format is dropped. */
     @Volatile private var frameRestTimestamps = false
-    /** Our MTU request is in flight: the stack also reports the exchange the sensor starts itself. */
-    @Volatile private var mtuRequested = false
     /** The stack reported an MTU on this link before our request: it is not asked again. */
     @Volatile private var mtuReported = false
     @Volatile private var streamWatched = false
@@ -374,6 +377,7 @@ public class ImuSensorManager(private val context: Context) {
     public fun removeSampleListener(listener: (ImuSample) -> Unit) {
         sampleListeners.remove(listener)
         failedListeners.remove(listener)
+        failingListeners.remove(listener)
     }
 
     /** Called when a device is discovered during scan. Used by ImuAutoConnector. */
@@ -632,13 +636,13 @@ public class ImuSensorManager(private val context: Context) {
                 BluetoothProfile.STATE_CONNECTED -> {
                     Log.d(TAG, "Connected, discovering services...")
                     _linkStats.value = LinkStats(restartNeeded = gatt.device.address in restartPending)
+                    failingListeners.clear()
                     clearBattery()
                     discoveryRetried = false
                     rateRewritten = false
                     streamSeen = false
                     lastSampleAt = null
                     frameRest = ByteArray(0)
-                    mtuRequested = false
                     mtuReported = false
                     stopStreamWatch()
                     if (pendingConnect) {
@@ -738,18 +742,16 @@ public class ImuSensorManager(private val context: Context) {
                 }
             }
             // The sensor asks for 247 itself; asking too covers a stack that missed it. Refused or unanswered, the queue moves on.
-            gattOps.enqueueOptional(gatt) { g -> !mtuReported && g.requestMtu(MTU).also { mtuRequested = it } }
+            gattOps.enqueueOptional(gatt, mtuRequest)
         }
+
+        private val mtuRequest: (BluetoothGatt) -> Boolean = { g -> !mtuReported && g.requestMtu(MTU) }
 
         override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
             Log.d(TAG, "MTU $mtu (status=$status)")
             if (this@ImuSensorManager.gatt != gatt) return
-            if (!mtuRequested) {
-                if (status == BluetoothGatt.GATT_SUCCESS) mtuReported = true
-                return
-            }
-            mtuRequested = false
-            gattOps.next(gatt)
+            // Ours only while our request is in flight: a late answer, or the sensor's own exchange, releases nothing
+            if (!gattOps.complete(gatt, mtuRequest) && status == BluetoothGatt.GATT_SUCCESS) mtuReported = true
         }
 
         override fun onDescriptorWrite(gatt: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
@@ -878,13 +880,17 @@ public class ImuSensorManager(private val context: Context) {
                 recordingClock.compareAndSet(clock, RecordingClock(clock.start, samples.last().timestamp))
                 samples.forEach { sample ->
                     sampleListeners.forEach { listener ->
-                        runCatching { listener(sample) }.onFailure {
-                            _linkStats.update { s -> s.copy(listenerFailures = s.listenerFailures + 1) }
+                        runCatching { listener(sample) }.onSuccess {
+                            if (failingListeners.isNotEmpty()) failingListeners.remove(listener)
+                        }.onFailure {
+                            if (failingListeners.add(listener)) {
+                                _linkStats.update { s -> s.copy(listenerFailures = s.listenerFailures + 1) }
+                            }
                             val now = SystemClock.elapsedRealtime()
                             val last = failedListeners[listener]
                             if (last == null || now - last >= LISTENER_LOG_INTERVAL_MS) {
                                 failedListeners[listener] = now
-                                Log.e(TAG, "sample listener failed (${_linkStats.value.listenerFailures} failures on this link)", it)
+                                Log.e(TAG, "sample listener failed (${_linkStats.value.listenerFailures} runs of failures on this link)", it)
                             }
                         }
                     }

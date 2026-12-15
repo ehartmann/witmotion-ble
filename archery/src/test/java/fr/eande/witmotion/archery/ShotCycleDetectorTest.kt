@@ -164,6 +164,20 @@ class ShotCycleDetectorTest {
     }
 
     @Test
+    fun `a gap during the hold left unresolved is dropped when the timestamps restart`() {
+        val d = gapDetector()
+        d.feed(200, 30f)
+        d.feed(300, 1f)
+        t += 1_500
+        d.feedTipped(300, 1f)
+        t = 0
+        d.feed(500, 0f)
+        d.flush()
+
+        assertThat(lost).isEmpty()
+    }
+
+    @Test
     fun `a gap in the follow-through, in the draw or while idle reports nothing`() {
         val d = gapDetector()
         d.feed(500, 0f)
@@ -203,6 +217,20 @@ class ShotCycleDetectorTest {
         assertThat(detector.phaseRuns).isEqualTo(0)
         detector.onSample(sample(20_000, gyro = 25f))
         assertThat(detector.phaseRuns).isEqualTo(1)
+    }
+
+    @Test
+    fun `a sample during a draw costs the phase detection of the release look-ahead, not of the window`() {
+        val detector = ShotCycleDetector(onShotDetected = { detectedShots.add(it) })
+        var n = 0
+        repeat(20) {
+            detector.feed(500, 30f)
+            detector.feed(500, 1f)
+            n += 50
+        }
+
+        assertThat(detectedShots).isEmpty()
+        assertThat(detector.phaseSteps).isAtMost(n * 15L)
     }
 
     @Test
