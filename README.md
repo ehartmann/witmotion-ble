@@ -237,6 +237,7 @@ latency the stack reports through the hidden `BluetoothGattCallback.onConnection
 
 ### Unreleased
 
+- **Fix:** an answer to the MTU request that comes after the request was given up (2 s) no longer releases the next settings write while the one in flight is unanswered: only an answer while the request itself is in flight advances the write queue. An exchange the sensor starts while our request is in flight still cannot be told from our answer.
 - **Fix:** a HOLD cut by a link gap and still open when the timestamps restart (`resetRecordingTimestamp`) is dropped instead of reported as a `LostShot`: its timestamps belong to the recording that ended.
 - **Behaviour change:** `LinkStats.listenerFailures` counts runs of failures: a sample listener that throws counts once, until a call to it succeeds (or the next link-up). Before, it counted every failed call, so a listener throwing on every sample updated `linkStats` on every sample. The log stays at most every 10 s per listener.
 

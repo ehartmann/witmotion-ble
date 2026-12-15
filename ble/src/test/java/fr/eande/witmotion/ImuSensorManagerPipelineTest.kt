@@ -137,6 +137,20 @@ class ImuSensorManagerPipelineTest {
     }
 
     @Test
+    fun `a late answer to an MTU request given up does not release the next command early`() {
+        every { h.gatt.requestMtu(247) } returns true
+        h.discoverServices()
+        h.descriptorWritten()
+        h.idle(2_100)
+        assertThat(h.written).hasSize(1)
+
+        h.manager.gattCallback.onMtuChanged(h.gatt, 247, BluetoothGatt.GATT_SUCCESS)
+        h.idle(500)
+
+        assertThat(h.written).hasSize(1)
+    }
+
+    @Test
     fun `an MTU the stack already reported on this link is not requested again`() {
         every { h.gatt.requestMtu(247) } returns true
         h.manager.gattCallback.onConnectionStateChange(h.gatt, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_CONNECTED)

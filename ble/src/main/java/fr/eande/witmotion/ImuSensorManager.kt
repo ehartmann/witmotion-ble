@@ -251,8 +251,6 @@ public class ImuSensorManager(private val context: Context) {
     @Volatile private var frameRest = ByteArray(0)
     /** Whether [frameRest] was cut in the timestamp format: a rest of the other format is dropped. */
     @Volatile private var frameRestTimestamps = false
-    /** Our MTU request is in flight: the stack also reports the exchange the sensor starts itself. */
-    @Volatile private var mtuRequested = false
     /** The stack reported an MTU on this link before our request: it is not asked again. */
     @Volatile private var mtuReported = false
     @Volatile private var streamWatched = false
@@ -645,7 +643,6 @@ public class ImuSensorManager(private val context: Context) {
                     streamSeen = false
                     lastSampleAt = null
                     frameRest = ByteArray(0)
-                    mtuRequested = false
                     mtuReported = false
                     stopStreamWatch()
                     if (pendingConnect) {
@@ -745,18 +742,16 @@ public class ImuSensorManager(private val context: Context) {
                 }
             }
             // The sensor asks for 247 itself; asking too covers a stack that missed it. Refused or unanswered, the queue moves on.
-            gattOps.enqueueOptional(gatt) { g -> !mtuReported && g.requestMtu(MTU).also { mtuRequested = it } }
+            gattOps.enqueueOptional(gatt, mtuRequest)
         }
+
+        private val mtuRequest: (BluetoothGatt) -> Boolean = { g -> !mtuReported && g.requestMtu(MTU) }
 
         override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
             Log.d(TAG, "MTU $mtu (status=$status)")
             if (this@ImuSensorManager.gatt != gatt) return
-            if (!mtuRequested) {
-                if (status == BluetoothGatt.GATT_SUCCESS) mtuReported = true
-                return
-            }
-            mtuRequested = false
-            gattOps.next(gatt)
+            // Ours only while our request is in flight: a late answer, or the sensor's own exchange, releases nothing
+            if (!gattOps.complete(gatt, mtuRequest) && status == BluetoothGatt.GATT_SUCCESS) mtuReported = true
         }
 
         override fun onDescriptorWrite(gatt: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
