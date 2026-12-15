@@ -35,6 +35,16 @@ class ShotCycleDetectorTest {
         }
     }
 
+    /** Like [feed], the bow tipped [deg] degrees off the aim. */
+    private fun ShotCycleDetector.feedTipped(durationMs: Long, gyro: Float, deg: Double = 50.0) {
+        val rad = Math.toRadians(deg)
+        val end = t + durationMs
+        while (t < end) {
+            onSample(sample(t, gyro, accel = floatArrayOf(0f, sin(rad).toFloat(), cos(rad).toFloat())))
+            t += 20
+        }
+    }
+
     private fun ShotCycleDetector.release(stepMs: Long = 20) {
         onSample(sample(t, 1f, accel = floatArrayOf(5f, 2f, 3f)))
         t += stepMs
@@ -86,12 +96,29 @@ class ShotCycleDetectorTest {
         val gapStart = t - 20
         t += 1_500
         val gapEnd = t
-        d.feed(600, 40f)
-        d.feed(2_000, 0f)
+        d.feedTipped(600, 40f)
+        d.feedTipped(2_000, 0f)
         d.flush()
 
         assertThat(detectedShots).isEmpty()
         assertThat(lost).containsExactly(ShotCycleDetector.LostShot(holdStart, gapStart, gapEnd))
+    }
+
+    @Test
+    fun `a gap in the pause between the raise and the draw is not a lost shot`() {
+        val d = gapDetector()
+        d.feedTipped(500, 0f, deg = 60.0)
+        d.feed(1_000, 25f)
+        d.feed(400, 0f)
+        t += 1_500
+        d.feed(300, 30f)
+        d.feed(300, 1f)
+        d.release()
+        d.feed(600, 2f)
+        d.flush()
+
+        assertThat(detectedShots).hasSize(1)
+        assertThat(lost).isEmpty()
     }
 
     @Test
@@ -130,7 +157,7 @@ class ShotCycleDetectorTest {
         d.feed(200, 30f)
         d.feed(300, 1f)
         t += 1_500
-        d.feed(300, 1f)
+        d.feedTipped(300, 1f)
         d.flush()
 
         assertThat(lost).hasSize(1)

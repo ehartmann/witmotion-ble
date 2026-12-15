@@ -31,8 +31,10 @@ import fr.eande.witmotion.ImuSample
  * At low sample rates a transient DRAW of up to `releaseWindowMs` can be reported before RELEASE.
  *
  * `onShotLostInGap` reports a [LostShot]: a link gap cut a HOLD before any release, and the HOLD did not
- * end in a release (movement followed, the window was dropped, or recording stopped). The release may have
- * been in the gap, so the app can offer to add the arrow by hand; a let-down during the gap reads the same.
+ * end in a release (movement followed, the window was dropped, or recording stopped), and the bow just after the
+ * gap is more than `raiseEndTiltDeg` off its attitude in that HOLD. The release may have been in the gap, so the app
+ * can offer to add the arrow by hand; a let-down during the gap reads the same. A bow still up after the gap (the
+ * pause between a raise and the draw) is not reported, nor a release whose bow is back within that angle by then.
  *
  * Thread safety: [onSample] and [flush] are synchronized to allow safe calls from
  * BLE callback and main threads respectively. `onPhase`, then `onShotLostInGap`, then `onShotDetected`, are
@@ -242,8 +244,19 @@ public class ShotCycleDetector(
         if (!cut && next!!.phase == ShotPhase.DRAW &&
             buffer.last().timestamp - buffer[next.startIndex].timestamp <= analyzer.releaseWindowMs
         ) return
-        if (cut || next?.phase != ShotPhase.RELEASE) lost = g
+        if (cut || next?.phase != ShotPhase.RELEASE) reportUnlessStillUp(g)
         gapHold = null
+    }
+
+    /**
+     * Reports [g] lost unless the bow, in the 100 ms after the gap, is within `raiseEndTiltDeg` of its attitude over
+     * the first second of the cut HOLD: still up, as in the pause between a raise and the draw, it was not shot.
+     * Without those samples, it is reported.
+     */
+    private fun reportUnlessStillUp(g: LostShot) {
+        val hold = buffer.indices.filter { buffer[it].timestamp in g.holdStartTimestamp..minOf(g.gapStartTimestamp, g.holdStartTimestamp + 999) }
+        val after = buffer.indices.filter { buffer[it].timestamp in g.gapEndTimestamp until g.gapEndTimestamp + 100 }
+        if (!(analyzer.gravityAngleDeg(buffer, hold, after) <= analyzer.raiseEndTiltDeg)) lost = g
     }
 
     /**
@@ -312,7 +325,7 @@ public class ShotCycleDetector(
     }
 
     private fun reset() {
-        gapHold?.let { lost = it }
+        gapHold?.let(::reportUnlessStillUp)
         gapHold = null
         livePhase = ShotPhase.IDLE
         if (buffer.isNotEmpty()) liveSince = buffer.last().timestamp

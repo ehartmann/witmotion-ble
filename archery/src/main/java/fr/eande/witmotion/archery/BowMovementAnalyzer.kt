@@ -308,6 +308,10 @@ public class BowMovementAnalyzer(
         return sum
     }
 
+    /** Angle between the mean gravity of samples [a] and of samples [b], in degrees; NaN when either has no acceleration. */
+    internal fun gravityAngleDeg(samples: List<ImuSample>, a: List<Int>, b: List<Int>): Float =
+        angleDeg(accelSum(samples, a, unit = true), accelSum(samples, b, unit = true))
+
     /** Angle between [a] and [b], in degrees; NaN when either is zero. */
     private fun angleDeg(a: FloatArray, b: FloatArray): Float {
         val cos = (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) / (norm(a) * norm(b))
