@@ -77,7 +77,8 @@ internal object ImuDataParser {
 
     /**
      * Like [parse], and counts the frames per format and the bytes that were not part of a
-     * valid frame (garbage, bad checksum, or a frame cut by the end of the notification).
+     * valid frame (garbage, bad checksum); a frame cut by the end of the notification is not
+     * counted but returned as [Parsed.rest].
      *
      * A timestamp frame has the same header as the default one, so it is only recognised when
      * [timestamps] says the sensor was switched to it. Its length is not documented (18 bytes in
