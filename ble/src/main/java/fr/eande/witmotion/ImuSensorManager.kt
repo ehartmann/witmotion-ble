@@ -244,6 +244,8 @@ public class ImuSensorManager(private val context: Context) {
     @Volatile private var lastPacketAt = 0L
     /** The start of a frame the last notification cut, completed by the next one. */
     @Volatile private var frameRest = ByteArray(0)
+    /** Whether [frameRest] was cut in the timestamp format: a rest of the other format is dropped. */
+    @Volatile private var frameRestTimestamps = false
     /** Our MTU request is in flight: the stack also reports the exchange the sensor starts itself. */
     @Volatile private var mtuRequested = false
     /** The stack reported an MTU on this link before our request: it is not asked again. */
@@ -820,13 +822,15 @@ public class ImuSensorManager(private val context: Context) {
                 gatt?.let { if (_connectionState.value == ConnectionState.CONNECTING) markConnected(it) }
             }
             val check = clockChecks.collector
-            val carried = frameRest
+            val timestamps = check != null
+            val carried = if (frameRestTimestamps == timestamps) frameRest else ByteArray(0)
             val (packets, counts, registers, rest) = ImuDataParser.parseCounting(
                 if (carried.isEmpty()) data else carried + data,
-                timestamps = check != null,
+                timestamps = timestamps,
                 resyncing = carried.isNotEmpty()
             )
             frameRest = rest
+            frameRestTimestamps = timestamps
             if (check != null) {
                 check.add(packets.mapNotNull { it.sensorMs }, SystemClock.elapsedRealtime())
                 if (counts.timestampFrameSize != 0 && !timestampSizeLogged) {

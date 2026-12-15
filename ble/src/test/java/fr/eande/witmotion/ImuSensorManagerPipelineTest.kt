@@ -69,6 +69,21 @@ class ImuSensorManagerPipelineTest {
     }
 
     @Test
+    fun `a frame cut before a clock check starts is not completed in the timestamp format`() {
+        val samples = mutableListOf<ImuSample>()
+        h.manager.addSampleListener { samples += it }
+        h.connect()
+        h.notify(GattHarness.frame(1000) + GattHarness.frame(2000).copyOf(7))
+
+        h.manager.clockChecks.begin()
+        val timestampFrame = byteArrayOf(0x55, 0x61) + ByteArray(12) + GattHarness.int16(500) + GattHarness.int16(0)
+        h.notify(GattHarness.frame(2000).copyOfRange(7, 20) + timestampFrame)
+
+        assertThat(samples).hasSize(2)
+        assertThat(samples.last().sensorTimeMs).isEqualTo(500L)
+    }
+
+    @Test
     fun `a frame cut at the end of a link is not completed by the next link`() {
         val samples = mutableListOf<ImuSample>()
         h.manager.addSampleListener { samples += it }
