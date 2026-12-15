@@ -238,6 +238,7 @@ latency the stack reports through the hidden `BluetoothGattCallback.onConnection
 ### Unreleased
 
 - **Fix:** a HOLD cut by a link gap and still open when the timestamps restart (`resetRecordingTimestamp`) is dropped instead of reported as a `LostShot`: its timestamps belong to the recording that ended.
+- **Behaviour change:** `LinkStats.listenerFailures` counts runs of failures: a sample listener that throws counts once, until a call to it succeeds (or the next link-up). Before, it counted every failed call, so a listener throwing on every sample updated `linkStats` on every sample. The log stays at most every 10 s per listener.
 
 ### 0.10.0
 
