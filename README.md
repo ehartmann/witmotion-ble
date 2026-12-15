@@ -235,7 +235,7 @@ latency the stack reports through the hidden `BluetoothGattCallback.onConnection
 
 ## Changelog
 
-### Next (unreleased)
+### 0.10.0
 
 Drops the `:archery` API no app uses: Witness is the only consumer. **Breaking:** the removed symbols below fail to compile; code that used none of them only needs a recompile (`BowMovementMetrics` and the `ShotCycleDetector` constructor change shape, so this release is **not binary-compatible**). Adds `onShotLostInGap`.
 
