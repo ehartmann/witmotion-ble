@@ -70,6 +70,88 @@ class ShotCycleDetectorTest {
         return detectedShots.single()
     }
 
+    private val lost = mutableListOf<ShotCycleDetector.LostShot>()
+
+    private fun gapDetector() = ShotCycleDetector(
+        quickAnalyzer, afterReleaseMs = 400, onShotLostInGap = { lost.add(it) }, onShotDetected = { detectedShots.add(it) }
+    )
+
+    @Test
+    fun `a release lost in a link gap during the hold is reported once, with no shot`() {
+        val d = gapDetector()
+        d.feed(1_000, 0f)
+        d.feed(200, 30f)
+        val holdStart = t
+        d.feed(400, 1f)
+        val gapStart = t - 20
+        t += 1_500
+        val gapEnd = t
+        d.feed(600, 40f)
+        d.feed(2_000, 0f)
+        d.flush()
+
+        assertThat(detectedShots).isEmpty()
+        assertThat(lost).containsExactly(ShotCycleDetector.LostShot(holdStart, gapStart, gapEnd))
+    }
+
+    @Test
+    fun `a hold that goes on after a gap and ends in a release is a shot, not lost`() {
+        val d = gapDetector()
+        d.feed(200, 30f)
+        d.feed(300, 1f)
+        t += 1_500
+        d.feed(300, 1f)
+        d.release()
+        d.feed(600, 2f)
+
+        assertThat(detectedShots).hasSize(1)
+        assertThat(lost).isEmpty()
+    }
+
+    @Test
+    fun `a gap during the hold left unresolved is reported when recording stops`() {
+        val d = gapDetector()
+        d.feed(200, 30f)
+        d.feed(300, 1f)
+        t += 1_500
+        d.feed(300, 1f)
+        d.flush()
+
+        assertThat(lost).hasSize(1)
+    }
+
+    @Test
+    fun `a gap in the follow-through, in the draw or while idle reports nothing`() {
+        val d = gapDetector()
+        d.feed(500, 0f)
+        t += 1_500
+        d.feed(200, 30f)
+        t += 1_500
+        d.feed(200, 30f)
+        d.feed(300, 1f)
+        d.release()
+        d.feed(100, 2f)
+        t += 1_500
+        d.feed(600, 2f)
+        d.flush()
+
+        assertThat(detectedShots).hasSize(1)
+        assertThat(lost).isEmpty()
+    }
+
+    @Test
+    fun `a gap whose first sample is the release shock is a shot, not lost`() {
+        val d = gapDetector()
+        d.feed(200, 30f)
+        d.feed(300, 1f)
+        t += 1_500
+        d.release()
+        d.feed(600, 2f)
+
+        assertThat(detectedShots).hasSize(1)
+        assertThat(lost).isEmpty()
+    }
+
     @Test
     fun `idle samples do not rerun the phase detection`() {
         val detector = ShotCycleDetector(onShotDetected = { detectedShots.add(it) })

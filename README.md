@@ -98,6 +98,7 @@ table, maybe 20) is detected and logged (`Timestamp frames are N bytes`).
 ```kotlin
 val detector = ShotCycleDetector(
     onPhase = { live -> /* LivePhase(phase, sinceTimestamp): once per change */ },
+    onShotLostInGap = { lost -> /* LostShot: a link gap cut a hold that no release followed; offer to add the arrow */ },
     onShotDetected = { shot -> /* DetectedShot: samples from RAISE_LEAD_MS (1 s) before the raise, boundary timestamps */ }
 )
 val b = analyzer.shotBoundaries(samples)        // ShotBoundaries: raise, draw, hold, release indices; null without them
@@ -231,10 +232,12 @@ latency the stack reports through the hidden `BluetoothGattCallback.onConnection
 
 ### Next (unreleased)
 
-Drops the `:archery` API no app uses: Witness is the only consumer. **Breaking:** the removed symbols below fail to compile; code that used none of them only needs a recompile (`BowMovementMetrics` changes shape, so this release is **not binary-compatible**).
+Drops the `:archery` API no app uses: Witness is the only consumer. **Breaking:** the removed symbols below fail to compile; code that used none of them only needs a recompile (`BowMovementMetrics` and the `ShotCycleDetector` constructor change shape, so this release is **not binary-compatible**). Adds `onShotLostInGap`.
 
 - **Removed:** `ShotErrorClassifier` (with `ShotError` and `ClassificationResult`), `ShotComparison` (with `Summary`), `ShotComparisonView` (with `ShotTrace`), `LiveAim` (with `Point`), `LiveAimView` and `ShotTraceView` (with `TracePoint`, `samplesToTrace`, `setTrace`, `startReplay`, `stopReplay`).
 - **Removed:** the movement scores: `BowMovementAnalyzer.analyze`, `BowMovementAnalyzer.computeMetrics`, `BowMovementAnalyzer.ShotAnalysis`, and the `BowMovementMetrics` fields `holdScore`, `releaseScore`, `followThroughScore`, `totalScore`, `cantAngle` and `holdStdDev`. `BowMovementMetrics` keeps `holdTimeMs`, unchanged, and `DetectedShot.metrics` is still null exactly when it was.
+- **New:** `ShotCycleDetector(onShotLostInGap = ...)` and `ShotCycleDetector.LostShot(holdStartTimestamp, gapStartTimestamp, gapEndTimestamp)`. A link gap (over 1 s without samples) that cuts a HOLD before any release, when that HOLD then ends in movement rather than a release, is dropped with its window, or is still open when the window is dropped or `flush()` runs, is reported once: the release may have been in the gap, and the detector, as before, emits no shot for it. A let-down during the gap reads the same. The new parameter comes before `onShotDetected` and defaults to nothing, so calls by name or with a trailing lambda compile unchanged. The callback runs after `onPhase` and before `onShotDetected`, outside the lock; each runs even if an earlier one throws. Phase and shot deliveries are unchanged.
+- **Performance:** an idle sample (no draw in progress) no longer reruns the phase detection over the 10 s buffer: it costs O(1). From a draw on, each sample still detects the phases over the window (at most `maxDrawMs` plus `idleKeepMs`). Deliveries are unchanged, checked against 0.9.1 on long seeded streams.
 - **Fix:** a frame split across two notifications is reassembled instead of dropped: the parser keeps the cut frame's start (under 20 bytes, from its `0x55` header) and completes it with the next notification of the same link, taking it only when a header or the end of the data follows. `linkStats.skippedBytes` no longer counts a cut frame that the next notification completes.
 - **Behaviour change:** after enabling the notifications, the manager requests an MTU of 247 (the size the sensor asks for itself), so a stack that missed the sensor's request still gets packed frames whole. The settings writes wait for the answer; a refused request is skipped at once; a lost answer, like any lost GATT callback, drops the link after 2 s so the reconnect re-applies everything. An MTU exchange the sensor starts itself does not advance the write queue.
 
