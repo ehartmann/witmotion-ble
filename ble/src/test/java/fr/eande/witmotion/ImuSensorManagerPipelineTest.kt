@@ -53,6 +53,35 @@ class ImuSensorManagerPipelineTest {
     }
 
     @Test
+    fun `a frame split across two notifications gives its sample`() {
+        val samples = mutableListOf<ImuSample>()
+        h.manager.addSampleListener { samples += it }
+        h.connect()
+        val split = GattHarness.frame(2000)
+
+        h.notify(GattHarness.frame(1000) + split.copyOf(7))
+        h.notify(split.copyOfRange(7, 20) + GattHarness.frame(3000))
+
+        assertThat(samples.map { it.euler!![0] }).isInStrictOrder()
+        assertThat(samples).hasSize(3)
+        assertThat(h.manager.linkStats.value.combinedFrames).isEqualTo(3)
+        assertThat(h.manager.linkStats.value.skippedBytes).isEqualTo(0)
+    }
+
+    @Test
+    fun `a frame cut at the end of a link is not completed by the next link`() {
+        val samples = mutableListOf<ImuSample>()
+        h.manager.addSampleListener { samples += it }
+        h.connect()
+        h.notify(GattHarness.frame(1000).copyOf(7))
+
+        h.discoverServices()
+        h.notify(GattHarness.frame(2000).copyOfRange(7, 20) + GattHarness.frame(3000))
+
+        assertThat(samples).hasSize(1)
+    }
+
+    @Test
     fun `a failing sample listener does not starve the others`() {
         val recorded = mutableListOf<ImuSample>()
         h.manager.addSampleListener { error("closed DB") }

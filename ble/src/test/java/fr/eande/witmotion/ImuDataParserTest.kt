@@ -304,10 +304,45 @@ class ImuDataParserTest {
         val euler = buildPacket(ImuDataParser.TYPE_EULER, 0, 0, 0)
         val data = byteArrayOf(1, 2, 3) + accel + euler + euler.copyOf(5)
 
-        val (packets, counts) = ImuDataParser.parseCounting(data)
+        val parsed = ImuDataParser.parseCounting(data)
 
-        assertThat(packets).hasSize(2)
-        assertThat(counts).isEqualTo(ImuDataParser.FrameCounts(combined = 0, legacy = 2, skippedBytes = 3 + 5))
+        assertThat(parsed.packets).hasSize(2)
+        assertThat(parsed.counts).isEqualTo(ImuDataParser.FrameCounts(combined = 0, legacy = 2, skippedBytes = 3))
+        assertThat(parsed.rest.toList()).isEqualTo(euler.copyOf(5).toList())
+    }
+
+    @Test
+    fun `a 55 61 frame cut by the notification end is kept as the rest and completed by the next one`() {
+        val a = buildCombinedPacket(0, 0, 16384)
+        val b = buildCombinedPacket(0, 0, 8192)
+
+        val first = ImuDataParser.parseCounting(byteArrayOf(9) + a + b.copyOf(12))
+        val second = ImuDataParser.parseCounting(first.rest + b.copyOfRange(12, 20) + a, resyncing = true)
+
+        assertThat(first.counts).isEqualTo(ImuDataParser.FrameCounts(combined = 1, legacy = 0, skippedBytes = 1))
+        assertThat(first.rest.toList()).isEqualTo(b.copyOf(12).toList())
+        assertThat(second.counts).isEqualTo(ImuDataParser.FrameCounts(combined = 2, legacy = 0, skippedBytes = 0))
+        assertThat(second.packets.filter { it.type == ImuDataParser.TYPE_ACCELERATION }.map { it.values[2] })
+            .containsExactly(4f, 8f).inOrder()
+        assertThat(second.rest).isEmpty()
+    }
+
+    @Test
+    fun `a rest the next notification does not continue is skipped, and its frames are taken`() {
+        val a = buildCombinedPacket(0, 0, 16384)
+
+        val parsed = ImuDataParser.parseCounting(a.copyOf(12) + a + a, resyncing = true)
+
+        assertThat(parsed.counts).isEqualTo(ImuDataParser.FrameCounts(combined = 2, legacy = 0, skippedBytes = 12))
+        assertThat(parsed.rest).isEmpty()
+    }
+
+    @Test
+    fun `a lone header byte at the end is the rest`() {
+        val parsed = ImuDataParser.parseCounting(buildCombinedPacket(0, 0, 16384) + byteArrayOf(0x55))
+
+        assertThat(parsed.counts.combined).isEqualTo(1)
+        assertThat(parsed.rest.toList()).containsExactly(0x55.toByte())
     }
 
     @Test

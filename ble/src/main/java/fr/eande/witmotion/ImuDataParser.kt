@@ -70,7 +70,9 @@ internal object ImuDataParser {
     data class Parsed(
         val packets: List<ParsedPacket>,
         val counts: FrameCounts,
-        val registers: List<RegisterReply> = emptyList()
+        val registers: List<RegisterReply> = emptyList(),
+        /** The start of a frame cut by the end of the notification, under 20 bytes: prepend it to the next one. */
+        val rest: ByteArray = ByteArray(0)
     )
 
     /**
@@ -81,8 +83,12 @@ internal object ImuDataParser {
      * [timestamps] says the sensor was switched to it. Its length is not documented (18 bytes in
      * the table, maybe padded to 20): the stride is 18 when the next header follows at 18 or the
      * notification ends there, else 20.
+     *
+     * A frame cut by the end of [data] is returned as [Parsed.rest], from its header on, for the caller
+     * to prepend to the next notification with [resyncing] set: a 55 61 frame starting there is then only
+     * taken when a header or the end of the data follows it.
      */
-    fun parseCounting(data: ByteArray, timestamps: Boolean = false): Parsed {
+    fun parseCounting(data: ByteArray, timestamps: Boolean = false, resyncing: Boolean = false): Parsed {
         val packets = mutableListOf<ParsedPacket>()
         val registers = mutableListOf<RegisterReply>()
         var offset = 0
@@ -90,14 +96,20 @@ internal object ImuDataParser {
         var legacy = 0
         var skipped = 0
         var timestampStride = 0
-        var resyncing = false
+        var resyncing = resyncing
+        var rest = ByteArray(0)
 
-        while (offset + PACKET_SIZE <= data.size) {
+        while (offset < data.size) {
             if (data[offset] != HEADER) {
                 offset++
                 skipped++
                 resyncing = true
                 continue
+            }
+            if (offset + frameSize(data, offset, timestamps) > data.size) {
+                rest = data.copyOfRange(offset, data.size)
+                offset = data.size
+                break
             }
 
             if (timestamps && data[offset + 1] == TYPE_COMBINED) {
@@ -161,8 +173,15 @@ internal object ImuDataParser {
             offset += PACKET_SIZE
         }
 
-        skipped += data.size - offset
-        return Parsed(packets, FrameCounts(combined, legacy, skipped, timestampStride), registers)
+        return Parsed(packets, FrameCounts(combined, legacy, skipped, timestampStride), registers, rest)
+    }
+
+    /** Bytes the frame whose header is at [offset] needs; a timestamp frame too short for any stride needs 20. */
+    private fun frameSize(data: ByteArray, offset: Int, timestamps: Boolean): Int = when {
+        offset + 1 >= data.size -> 2
+        data[offset + 1] == TYPE_COMBINED && timestamps -> timestampStride(data, offset).takeIf { it > 0 } ?: COMBINED_PACKET_SIZE
+        data[offset + 1] == TYPE_COMBINED || data[offset + 1] == TYPE_REGISTERS -> COMBINED_PACKET_SIZE
+        else -> PACKET_SIZE
     }
 
     private fun timestampStride(data: ByteArray, offset: Int): Int {

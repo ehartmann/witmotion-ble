@@ -237,6 +237,8 @@ public class ImuSensorManager(private val context: Context) {
     @Volatile private var streamSeen = false
     @Volatile private var notifyCccd: BluetoothGattDescriptor? = null
     @Volatile private var lastPacketAt = 0L
+    /** The start of a frame the last notification cut, completed by the next one. */
+    @Volatile private var frameRest = ByteArray(0)
     @Volatile private var streamWatched = false
     @Volatile private var probedGatt: BluetoothGatt? = null
     @Volatile private var discoveryRetried = false
@@ -624,6 +626,7 @@ public class ImuSensorManager(private val context: Context) {
                     rateRewritten = false
                     streamSeen = false
                     lastSampleAt = null
+                    frameRest = ByteArray(0)
                     stopStreamWatch()
                     if (pendingConnect) {
                         pendingConnect = false
@@ -793,7 +796,13 @@ public class ImuSensorManager(private val context: Context) {
                 gatt?.let { if (_connectionState.value == ConnectionState.CONNECTING) markConnected(it) }
             }
             val check = clockChecks.collector
-            val (packets, counts, registers) = ImuDataParser.parseCounting(data, timestamps = check != null)
+            val carried = frameRest
+            val (packets, counts, registers, rest) = ImuDataParser.parseCounting(
+                if (carried.isEmpty()) data else carried + data,
+                timestamps = check != null,
+                resyncing = carried.isNotEmpty()
+            )
+            frameRest = rest
             if (check != null) {
                 check.add(packets.mapNotNull { it.sensorMs }, SystemClock.elapsedRealtime())
                 if (counts.timestampFrameSize != 0 && !timestampSizeLogged) {
