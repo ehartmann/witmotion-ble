@@ -82,6 +82,42 @@ class ImuSensorManagerPipelineTest {
     }
 
     @Test
+    fun `MTU 247 is requested after the notifications are enabled, and the settings wait for its answer`() {
+        every { h.gatt.requestMtu(247) } returns true
+        h.discoverServices()
+        h.descriptorWritten()
+
+        verify { h.gatt.requestMtu(247) }
+        assertThat(h.written).isEmpty()
+
+        h.manager.gattCallback.onMtuChanged(h.gatt, 247, BluetoothGatt.GATT_SUCCESS)
+        h.drain()
+        assertThat(h.written.map(::hex)).contains(hex(ImuSensorManager.UNLOCK))
+    }
+
+    @Test
+    fun `an MTU change the sensor asked for does not release the next command early`() {
+        every { h.gatt.requestMtu(247) } returns false
+        h.discoverServices()
+        h.descriptorWritten()
+        assertThat(h.written).hasSize(1)
+
+        h.manager.gattCallback.onMtuChanged(h.gatt, 247, BluetoothGatt.GATT_SUCCESS)
+        h.idle(500)
+
+        assertThat(h.written).hasSize(1)
+    }
+
+    @Test
+    fun `a refused MTU request does not hold the settings back`() {
+        every { h.gatt.requestMtu(247) } returns false
+        h.connect()
+
+        verify { h.gatt.requestMtu(247) }
+        assertThat(h.written.map(::hex)).contains(hex(ImuSensorManager.UNLOCK))
+    }
+
+    @Test
     fun `a failing sample listener does not starve the others`() {
         val recorded = mutableListOf<ImuSample>()
         h.manager.addSampleListener { error("closed DB") }

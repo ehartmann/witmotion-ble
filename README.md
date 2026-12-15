@@ -206,7 +206,9 @@ issued while another one is in flight.
 
 From 50 Hz on, the sensor sends a notification about every 40 ms and packs the frames
 sampled meanwhile into it: 2 at 50 Hz, 4 at 100 Hz (the manual: "50Hz~200Hz data package
-transmission"; the MTU of 247 the sensor requests leaves room for them). A frame cut by the
+transmission"; the MTU of 247 the sensor requests leaves room for them, and the library
+asks for 247 too once the notifications are enabled, going on without it when the stack
+refuses). A frame cut by the
 end of a notification is kept, up to 19 bytes from its header, and completed by the next
 notification of the same link; it is taken only when a header or the end of that notification
 follows it. The library makes one sample per `55 61` frame and dates it on a regular clock: the previous sample plus one
@@ -234,6 +236,7 @@ Drops the `:archery` API no app uses: Witness is the only consumer. **Breaking:*
 - **Removed:** `ShotErrorClassifier` (with `ShotError` and `ClassificationResult`), `ShotComparison` (with `Summary`), `ShotComparisonView` (with `ShotTrace`), `LiveAim` (with `Point`), `LiveAimView` and `ShotTraceView` (with `TracePoint`, `samplesToTrace`, `setTrace`, `startReplay`, `stopReplay`).
 - **Removed:** the movement scores: `BowMovementAnalyzer.analyze`, `BowMovementAnalyzer.computeMetrics`, `BowMovementAnalyzer.ShotAnalysis`, and the `BowMovementMetrics` fields `holdScore`, `releaseScore`, `followThroughScore`, `totalScore`, `cantAngle` and `holdStdDev`. `BowMovementMetrics` keeps `holdTimeMs`, unchanged, and `DetectedShot.metrics` is still null exactly when it was.
 - **Fix:** a frame split across two notifications is reassembled instead of dropped: the parser keeps the cut frame's start (under 20 bytes, from its `0x55` header) and completes it with the next notification of the same link, taking it only when a header or the end of the data follows. `linkStats.skippedBytes` no longer counts a cut frame that the next notification completes.
+- **Behaviour change:** after enabling the notifications, the manager requests an MTU of 247 (the size the sensor asks for itself), so a stack that missed the sensor's request still gets packed frames whole. The settings writes wait for the answer; a refused request is skipped at once; a lost answer, like any lost GATT callback, drops the link after 2 s so the reconnect re-applies everything. An MTU exchange the sensor starts itself does not advance the write queue.
 
 ### 0.9.1
 

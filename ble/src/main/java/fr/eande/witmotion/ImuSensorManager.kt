@@ -97,6 +97,7 @@ public class ImuSensorManager(private val context: Context) {
         internal const val PROBE_TIMEOUT_MS = 1_000L
         // WitMotion's SDK waits 100 ms after the unlock and after each config write
         private const val COMMAND_SPACING_MS = 100L
+        private const val MTU = 247
 
         // WitMotion device-config commands: [0xFF] [0xAA] [RegAddr] [DataL] [DataH].
         // 0x69/0xB588 unlocks config writes; the output rate commands are in OutputRate.
@@ -239,6 +240,8 @@ public class ImuSensorManager(private val context: Context) {
     @Volatile private var lastPacketAt = 0L
     /** The start of a frame the last notification cut, completed by the next one. */
     @Volatile private var frameRest = ByteArray(0)
+    /** Our MTU request is in flight: the stack also reports the exchange the sensor starts itself. */
+    @Volatile private var mtuRequested = false
     @Volatile private var streamWatched = false
     @Volatile private var probedGatt: BluetoothGatt? = null
     @Volatile private var discoveryRetried = false
@@ -627,6 +630,7 @@ public class ImuSensorManager(private val context: Context) {
                     streamSeen = false
                     lastSampleAt = null
                     frameRest = ByteArray(0)
+                    mtuRequested = false
                     stopStreamWatch()
                     if (pendingConnect) {
                         pendingConnect = false
@@ -724,6 +728,15 @@ public class ImuSensorManager(private val context: Context) {
                     g.writeDescriptor(cccd)
                 }
             }
+            // The sensor asks for 247 itself; asking too covers a stack that missed it. Refused, the queue moves on.
+            gattOps.enqueue(gatt) { g -> g.requestMtu(MTU).also { mtuRequested = it } }
+        }
+
+        override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
+            Log.d(TAG, "MTU $mtu (status=$status)")
+            if (this@ImuSensorManager.gatt != gatt || !mtuRequested) return
+            mtuRequested = false
+            gattOps.next(gatt)
         }
 
         override fun onDescriptorWrite(gatt: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
