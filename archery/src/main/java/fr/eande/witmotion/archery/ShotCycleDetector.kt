@@ -41,7 +41,9 @@ import fr.eande.witmotion.ImuSample
  * when a release follows, it is reported if the bow over the last second before the gap was within
  * `raiseEndTiltDeg` of that release's aim and the bow just after the gap was not (a raise cut by the gap is not
  * reported, as it was not at the aim); with no release, when the gap leaves the buffer or at a reset, it is reported
- * unless the bow just after the gap is within `raiseEndTiltDeg` of its attitude over that last second.
+ * unless the bow just after the gap is within `raiseEndTiltDeg` of its attitude over that last second. A hold and a
+ * release straight after a turned idle gap are reported as a [LostShot] and give no shot: a bow resting at its new
+ * attitude and jolted reads the same, so the archer adds the arrow by hand.
  * One still open when the timestamps restart is dropped: its timestamps belong to the recording that ended.
  *
  * Thread safety: [onSample] and [flush] are synchronized to allow safe calls from
@@ -145,6 +147,8 @@ public class ShotCycleDetector(
     private var gapHold: LostShot? = null
     /** [gapHold] cut a DRAW, or an idle stretch across which the bow turned. */
     private var gapInDraw = false
+    /** The idle gap across which the bow turned that opened the window, its first sample after the gap a DRAW. */
+    private var gapWindow: LostShot? = null
     /** A lost shot to deliver once the lock is released. */
     private var lost: LostShot? = null
 
@@ -223,6 +227,7 @@ public class ShotCycleDetector(
                 scan = PhaseScan.drawAt(buffer.lastIndex)
                 gapHold = g
                 gapInDraw = true
+                gapWindow = g
             } else if (analyzer.gyroMagnitude(sample) <= analyzer.drawThreshold) {
                 // Idle, every buffered sample stayed under the draw threshold: the phases are one IDLE until one does not
                 livePhase = ShotPhase.IDLE
@@ -244,6 +249,15 @@ public class ShotCycleDetector(
         val release = phases.firstOrNull { it.phase == ShotPhase.RELEASE && it.startIndex >= start }
         if (release == null) {
             if (sample.timestamp - buffer[start].timestamp > maxDrawMs) restartAtLatestDraw(phases, start)
+            return null
+        }
+        val w = gapWindow
+        if (w != null && buffer[lastDrawStart(phases, release) ?: start].timestamp == w.gapEndTimestamp) {
+            // A hold then a release straight after the gap: a bow resting at its new attitude, jolted, reads the same
+            lost = w
+            gapHold = null
+            observer?.dropped(buffer, buffer.size, stuck = false)
+            reset()
             return null
         }
         releaseSeen = true
@@ -379,7 +393,7 @@ public class ShotCycleDetector(
         val shot = DetectedShot(
             samples = buffer.subList(start, buffer.size).toList(),
             // From the last draw: a still pause between the raise and the draw is not the aim's hold
-            metrics = analyzer.metrics(buffer.subList(drawStart, buffer.size), fromDraw = true),
+            metrics = analyzer.metrics(buffer.subList(drawStart, buffer.size)),
             raiseStartTimestamp = raise,
             drawStartTimestamp = time(b?.drawStartIndex),
             holdStartTimestamp = time(b?.holdStartIndex),
@@ -393,6 +407,7 @@ public class ShotCycleDetector(
         gapHold?.let(::reportUnlessStillUp)
         gapHold = null
         gapInDraw = false
+        gapWindow = null
         livePhase = ShotPhase.IDLE
         if (buffer.isNotEmpty()) liveSince = buffer.last().timestamp
         floorT = Long.MIN_VALUE

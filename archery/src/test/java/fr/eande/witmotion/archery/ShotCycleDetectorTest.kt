@@ -253,7 +253,7 @@ class ShotCycleDetectorTest {
     }
 
     @Test
-    fun `a gap while idle with the link back during the aim gives the shot, not a lost one`() {
+    fun `a gap while idle with the link back during the aim and the release seen is a lost shot, not a shot`() {
         // 4 s, and 12 s as a pending reconnect can take: longer than the idle buffer
         for (gapMs in listOf(4_000L, 12_000L)) {
             val back = 5_000 + gapMs
@@ -263,11 +263,21 @@ class ShotCycleDetectorTest {
                 hz100(back + 2_410, back + 6_010, 1f, 0f, 0.5f, 0.866f)).forEach(d::onSample)
             d.flush()
 
-            assertThat(detectedShots.map { it.releaseTimestamp }).containsExactly(back + 2_000)
-            assertThat(detectedShots.single().metrics!!.holdTimeMs).isEqualTo(1_980L)
-            assertThat(lost).isEmpty()
-            detectedShots.clear()
+            assertThat(detectedShots).isEmpty()
+            assertThat(lost).containsExactly(ShotCycleDetector.LostShot(3_991, 4_990, back))
+            lost.clear()
         }
+    }
+
+    @Test
+    fun `a jolt on a bow resting at a new attitude after an idle gap is a lost shot, not a shot`() {
+        val d = realisticGapDetector()
+        (hz100(0, 5_000, 1f, 0f, 0.866f, 0.5f) + hz100(9_000, 11_000, 1f, 0f, 0f, 1f) +
+            hz100(11_000, 11_010, 1f, 2.5f, 0f, 1f) + hz100(11_010, 15_010, 1f, 0f, 0f, 1f)).forEach(d::onSample)
+        d.flush()
+
+        assertThat(detectedShots).isEmpty()
+        assertThat(lost).containsExactly(ShotCycleDetector.LostShot(3_991, 4_990, 9_000))
     }
 
     @Test

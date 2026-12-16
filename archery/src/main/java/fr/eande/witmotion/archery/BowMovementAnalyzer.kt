@@ -43,13 +43,10 @@ public class BowMovementAnalyzer(
         val endIndex: Int
     )
 
-    /**
-     * The metrics of a shot's [samples], sorted by timestamp; null under 10 samples or without a HOLD. With [fromDraw],
-     * the first sample is a DRAW whatever its gyro, as one right after a link gap can be.
-     */
-    internal fun metrics(samples: List<ImuSample>, fromDraw: Boolean = false): BowMovementMetrics? {
+    /** The metrics of a shot's [samples], sorted by timestamp; null under 10 samples or without a HOLD. */
+    internal fun metrics(samples: List<ImuSample>): BowMovementMetrics? {
         if (samples.size < 10) return null
-        val hold = aimHold(detectPhases(samples, if (fromDraw) PhaseScan.drawAt(0) else PhaseScan())) ?: return null
+        val hold = aimHold(detectPhases(samples)) ?: return null
         return BowMovementMetrics(holdTimeMs = samples[hold.endIndex].timestamp - samples[hold.startIndex].timestamp)
     }
 
