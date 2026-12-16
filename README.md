@@ -243,6 +243,7 @@ latency the stack reports through the hidden `BluetoothGattCallback.onConnection
 - **Fix:** the stream watchdog no longer counts the time the sample listeners take as silence: while samples are being delivered, it waits instead of probing. Before, a listener that blocked the BLE thread for about 1.5 s made it probe, and the probe's answer, queued behind that thread, came too late, so a healthy link was dropped as `LINK_LOST`. A listener that never returns now never trips the watchdog either.
 - **Fix:** a late `STATE_DISCONNECTED` or write answer from a GATT that `connect()` already replaced is ignored. Before, a late drop marked the new link DISCONNECTED, cleared its device, its write characteristic (so every setting write, the rate included, was skipped silently) and its watchdogs, and emitted a `LinkDrop`; a late write answer released the new link's next write before its own answer. Only a callback already in flight when the old GATT was closed can do this.
 - **Fix:** after skipped bytes, a `55 71` register reply is taken only when a header or the end of the notification follows it, as a `55 61` frame already was. Before, a `55 71` inside a payload could be read as a reply and set `rateMismatch`, raise `restartNeeded` or give a wrong battery value. The odds were negligible (about 2⁻³² per position).
+- **Fix:** a `disconnect()` on another thread can no longer fall between a posted connect's check and the assignment of its GATT, which left a link opening after the disconnect. Witness calls both on Main, where this cannot happen.
 
 ### 0.10.1
 

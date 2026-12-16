@@ -96,6 +96,21 @@ class ImuSensorManagerConnectTest {
         assertThat(h.manager.connectionState.value).isEqualTo(ImuSensorManager.ConnectionState.CONNECTING)
     }
 
+    @Test fun `a disconnect off Main while a posted connect opens its GATT closes that GATT`() {
+        val opened = io.mockk.mockk<BluetoothGatt>(relaxed = true)
+        var other: Thread? = null
+        h.manager.openGatt = { _, _ ->
+            other = thread { h.manager.disconnect() }.also { it.join(200) }
+            opened
+        }
+        thread { h.manager.connectByAddress(device.address, pending = true) }.join()
+        h.idle(1)
+        other!!.join()
+
+        io.mockk.verify { opened.close() }
+        assertThat(h.manager.connectionState.value).isEqualTo(ImuSensorManager.ConnectionState.DISCONNECTED)
+    }
+
     @Test fun `a pending connect to an invalid address is dropped at once`() {
         h.manager.connectByAddress("not an address", pending = true)
         assertThat(drops).containsExactly(LinkDrop(null, DropCause.LINK_LOST, null))

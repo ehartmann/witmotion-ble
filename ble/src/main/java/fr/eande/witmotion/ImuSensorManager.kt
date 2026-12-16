@@ -545,15 +545,17 @@ public class ImuSensorManager(private val context: Context) {
         }
 
         val runConnect = Runnable {
-            // Posted from another thread, it may run after a disconnect or a newer connect: it then opens nothing
-            if (request != connectRequest.get()) return@Runnable
-            try {
-                gatt = openGatt(bleDevice, pending)
-                if (gatt == null && pending) refuse()
-                Log.d(TAG, "Connecting to ${device.name}...")
-            } catch (e: SecurityException) {
-                Log.e(TAG, "connectGatt denied (missing runtime permission?)", e)
-                refuse()
+            synchronized(connectLock) {
+                // Posted from another thread, it may run after a disconnect or a newer connect: it then opens nothing
+                if (request != connectRequest.get()) return@Runnable
+                try {
+                    gatt = openGatt(bleDevice, pending)
+                    if (gatt == null && pending) refuse()
+                    Log.d(TAG, "Connecting to ${device.name}...")
+                } catch (e: SecurityException) {
+                    Log.e(TAG, "connectGatt denied (missing runtime permission?)", e)
+                    refuse()
+                }
             }
         }
         if (Looper.myLooper() == Looper.getMainLooper()) {
@@ -565,6 +567,8 @@ public class ImuSensorManager(private val context: Context) {
 
     @Volatile private var pendingConnect = false
     private val connectRequest = AtomicInteger()
+    /** A disconnect() off Main falls before a posted connect's check or after its GATT is set, never between. */
+    private val connectLock = Any()
 
     internal var openGatt: (device: BluetoothDevice, autoConnect: Boolean) -> BluetoothGatt? = { device, autoConnect ->
         // The API 37 settings-based overload can replace this once minSdk reaches 37
@@ -612,12 +616,14 @@ public class ImuSensorManager(private val context: Context) {
     }
 
     public fun disconnect() {
-        connectRequest.incrementAndGet()
-        pendingConnect = false
-        userInitiatedDisconnect = true
-        gatt?.disconnect()
-        gatt?.close()
-        gatt = null
+        synchronized(connectLock) {
+            connectRequest.incrementAndGet()
+            pendingConnect = false
+            userInitiatedDisconnect = true
+            gatt?.disconnect()
+            gatt?.close()
+            gatt = null
+        }
         writeCharacteristic = null
         gattOps.clear()
         mainHandler.removeCallbacks(batteryRefresh)
