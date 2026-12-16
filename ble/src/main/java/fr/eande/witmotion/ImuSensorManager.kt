@@ -247,6 +247,8 @@ public class ImuSensorManager(private val context: Context) {
     @Volatile private var streamSeen = false
     @Volatile private var notifyCccd: BluetoothGattDescriptor? = null
     @Volatile private var lastPacketAt = 0L
+    /** Samples are being handed to the listeners: the time they take is not silence on the link. */
+    @Volatile private var delivering = false
     /** The start of a frame the last notification cut, completed by the next one. */
     @Volatile private var frameRest = ByteArray(0)
     /** Whether [frameRest] was cut in the timestamp format: a rest of the other format is dropped. */
@@ -283,7 +285,7 @@ public class ImuSensorManager(private val context: Context) {
                 streamWatched = false
                 return
             }
-            if (SystemClock.elapsedRealtime() - lastPacketAt < STREAM_TIMEOUT_MS) {
+            if (delivering || SystemClock.elapsedRealtime() - lastPacketAt < STREAM_TIMEOUT_MS) {
                 mainHandler.postDelayed(this, STREAM_CHECK_MS)
                 return
             }
@@ -878,22 +880,27 @@ public class ImuSensorManager(private val context: Context) {
                 )
                 // a reset since the read wins: its clock is not to be overwritten
                 recordingClock.compareAndSet(clock, RecordingClock(clock.start, samples.last().timestamp))
-                samples.forEach { sample ->
-                    sampleListeners.forEach { listener ->
-                        runCatching { listener(sample) }.onSuccess {
-                            if (failingListeners.isNotEmpty()) failingListeners.remove(listener)
-                        }.onFailure {
-                            if (failingListeners.add(listener)) {
-                                _linkStats.update { s -> s.copy(listenerFailures = s.listenerFailures + 1) }
-                            }
-                            val now = SystemClock.elapsedRealtime()
-                            val last = failedListeners[listener]
-                            if (last == null || now - last >= LISTENER_LOG_INTERVAL_MS) {
-                                failedListeners[listener] = now
-                                Log.e(TAG, "sample listener failed (${_linkStats.value.listenerFailures} runs of failures on this link)", it)
+                delivering = true
+                try {
+                    samples.forEach { sample ->
+                        sampleListeners.forEach { listener ->
+                            runCatching { listener(sample) }.onSuccess {
+                                if (failingListeners.isNotEmpty()) failingListeners.remove(listener)
+                            }.onFailure {
+                                if (failingListeners.add(listener)) {
+                                    _linkStats.update { s -> s.copy(listenerFailures = s.listenerFailures + 1) }
+                                }
+                                val now = SystemClock.elapsedRealtime()
+                                val last = failedListeners[listener]
+                                if (last == null || now - last >= LISTENER_LOG_INTERVAL_MS) {
+                                    failedListeners[listener] = now
+                                    Log.e(TAG, "sample listener failed (${_linkStats.value.listenerFailures} runs of failures on this link)", it)
+                                }
                             }
                         }
                     }
+                } finally {
+                    delivering = false
                 }
                 lastSampleAt = samples.last().timestamp
                 lastPacketAt = SystemClock.elapsedRealtime()
