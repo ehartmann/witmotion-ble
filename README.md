@@ -34,7 +34,7 @@ dependencyResolutionManagement {
 }
 
 // app/build.gradle.kts
-implementation("fr.eande.witmotion:archery:0.10.1") // pulls :ble; or fr.eande.witmotion:ble alone
+implementation("fr.eande.witmotion:archery:0.10.2") // pulls :ble; or fr.eande.witmotion:ble alone
 ```
 
 To develop an app against a local checkout instead, add to its `settings.gradle.kts`
@@ -44,12 +44,12 @@ and build with `-Pwitmotion.local`; the included build then needs the same AGP v
 ### Releasing
 
 ```bash
-git tag v0.10.1 && git push origin v0.10.1
+git tag v0.10.2 && git push origin v0.10.2
 ```
 
 The Release workflow runs the unit tests and lint, builds the AARs with that version and creates
 the release, its notes listing the commits since the previous tag. Locally:
-`./gradlew publishAllPublicationsToReleaseRepository -PlibVersion=0.10.1` writes the same
+`./gradlew publishAllPublicationsToReleaseRepository -PlibVersion=0.10.2` writes the same
 files to `build/release-repo/`.
 
 ### API
@@ -235,7 +235,7 @@ latency the stack reports through the hidden `BluetoothGattCallback.onConnection
 
 ## Changelog
 
-### Unreleased
+### 0.10.2
 
 - **Fix, behaviour change (more `LostShot` reports, and some shots that were lost):** a link gap that cuts a DRAW before any release, or a gap while idle across which the bow's gravity turned by `raiseMinTiltDeg` (20°) or more, is now watched too; 0.10.0 watched only a gap that cut a HOLD, so a release inside a gap that began in a draw, or a release seen after an idle gap, was lost with no report. After a turned idle gap, the window opens at the first sample after the gap as a DRAW, so a hold and a release seen once the link is back give a shot (before, the release read as a draw and the window was dropped silently). Such a shot's samples start at that first sample, with no raise. A bow that did not turn across an idle gap stays idle as before, so a jolt on a bow at rest after a reconnect is still not a shot. Such a gap is judged when a release follows it: it is reported if the bow over the last second before the gap was within `raiseEndTiltDeg` (10°) of that release's aim and the bow in the 100 ms after the gap was not, so a raise cut by the gap is not reported when its shot follows. With no release, it is reported when the gap leaves the window, at `flush()` or when the window is dropped, unless the bow after the gap is within 10° of its attitude before it; this can come up to about 30 s after the gap. For these gaps `LostShot.holdStartTimestamp` is where that last second starts. Expect more `LostShot` reports: a raise cut by a gap then let down, or a bow lowered during an idle gap, now reports one. A shot whose release was in a gap that cut its draw and whose bow is back within 10° of the aim 100 ms after the gap, or whose draw was blended with the raise in the last second before the gap, is still lost silently. `DetectedShot.metrics` of a shot opened by a turned idle gap measure its hold; a fresh `detectPhases` over its samples starts IDLE and does not find its release.
 - **Fix:** after its 2 s back-off, the keeper no longer replaces a connect another path started meanwhile (a direct connect from a scan or the app) while that connect is still being set up: it waits for that connect to end (CONNECTED or DISCONNECTED, bounded by the manager's 20 s watchdog) and issues its pending connect only if the link did not come up. Before, the replacement could cost 10 to 17 s more of outage.
@@ -244,6 +244,8 @@ latency the stack reports through the hidden `BluetoothGattCallback.onConnection
 - **Fix:** a late `STATE_DISCONNECTED` or write answer from a GATT that `connect()` already replaced is ignored. Before, a late drop marked the new link DISCONNECTED, cleared its device, its write characteristic (so every setting write, the rate included, was skipped silently) and its watchdogs, and emitted a `LinkDrop`; a late write answer released the new link's next write before its own answer. Only a callback already in flight when the old GATT was closed can do this.
 - **Fix:** after skipped bytes, a `55 71` register reply is taken only when a header or the end of the notification follows it, as a `55 61` frame already was. Before, a `55 71` inside a payload could be read as a reply and set `rateMismatch`, raise `restartNeeded` or give a wrong battery value. The odds were negligible (about 2⁻³² per position).
 - **Fix:** a `disconnect()` on another thread can no longer fall between a posted connect's check and the assignment of its GATT, which left a link opening after the disconnect. Witness calls both on Main, where this cannot happen.
+- **For callers:** `flush()` empties the window, so a consumer that flushes on every link drop never shows the detector the gap and gets no `LostShot` for it, whatever phase the gap cut. Flush on a drop only when a release is pending (the last `onPhase` was RELEASE or FOLLOW_THROUGH).
+- **Not changed:** frames delayed rather than lost (a burst after a stall) are still dated by their arrival, so a release inside such a burst can be dated up to the stall late. Whether the WT9011DCL queues frames through a fade needs a device measurement first (`runClockCheck` near the edge of range).
 
 ### 0.10.1
 
