@@ -280,6 +280,8 @@ public class ShotCycleDetector(
             if (before.startIndex <= buffer.size - 2 && (before.phase == ShotPhase.HOLD || before.phase == ShotPhase.DRAW)) {
                 val gapStart = buffer[buffer.size - 2].timestamp
                 val from = buffer[before.startIndex].timestamp
+                // a gap still open is judged now, before this one replaces it
+                gapHold?.let(::reportUnlessStillUp)
                 gapInDraw = before.phase == ShotPhase.DRAW
                 gapHold = LostShot(if (gapInDraw) maxOf(from, gapStart - 999) else from, gapStart, buffer.last().timestamp)
             }
