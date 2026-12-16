@@ -284,6 +284,18 @@ class ImuDataParserTest {
     }
 
     @Test
+    fun `a 55 71 inside a payload after a lost byte is not taken for a register reply`() {
+        // ax = 0x7155 and ay = 3 put 55 71 03 00 in the payload: a reply from register 0x03, the rate
+        val lost = buildCombinedPacket(0x7155, 3, 0, 0, 0, 0, 0, 0, 0).copyOfRange(1, 20)
+        val real = buildCombinedPacket(0, 0, 16384, 0, 0, 0, 0, 0, 0)
+
+        val parsed = ImuDataParser.parseCounting(lost + real)
+
+        assertThat(parsed.registers).isEmpty()
+        assertThat(parsed.counts.combined).isEqualTo(1)
+    }
+
+    @Test
     fun `a combined frame after a stray byte is still taken when it ends the notification`() {
         val real = buildCombinedPacket(0, 0, 16384, 0, 0, 0, 0, 0, 0)
 

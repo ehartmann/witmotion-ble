@@ -144,6 +144,14 @@ internal object ImuDataParser {
             }
 
             if (data[offset + 1] == TYPE_REGISTERS && offset + COMBINED_PACKET_SIZE <= data.size) {
+                // as for 55 61: a false reply would rewrite the rate, ask for a restart or give a wrong battery
+                val end = offset + COMBINED_PACKET_SIZE
+                if (resyncing && end < data.size && data[end] != HEADER) {
+                    offset++
+                    skipped++
+                    continue
+                }
+                resyncing = false
                 registers.add(RegisterReply(readUInt16(data, offset + 2), List(8) { readUInt16(data, offset + 4 + it * 2) }))
                 offset += COMBINED_PACKET_SIZE
                 continue
