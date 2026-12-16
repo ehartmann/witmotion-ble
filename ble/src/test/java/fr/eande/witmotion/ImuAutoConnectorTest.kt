@@ -686,6 +686,21 @@ class ImuAutoConnectorTest {
     }
 
     @Test
+    fun `keep again while the keeper's pending connect waits goes on renewing it`() = runTest {
+        every { sensorManager.isConnecting() } answers { connectionState.value == ImuSensorManager.ConnectionState.CONNECTING }
+        val (connector, _) = keeping()
+        runCurrent()
+        unexpectedDisconnects.emit(drop)
+        runCurrent()
+
+        connector.keep(kept, "WT9011DCL")
+        advanceTimeBy(ImuAutoConnector.KEEP_RENEW_MS + 1_000)
+        runCurrent()
+
+        verify(exactly = 3) { sensorManager.connectByAddress(kept, "WT9011DCL", true) }
+    }
+
+    @Test
     fun `keep with no link is renewed every 30 s, with no Started`() = runTest {
         every { sensorManager.isConnected() } returns false
         val connector = ImuAutoConnector(sensorManager, store, backgroundScope)

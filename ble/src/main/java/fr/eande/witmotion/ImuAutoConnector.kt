@@ -226,11 +226,12 @@ public class ImuAutoConnector internal constructor(
     }
 
     /**
-     * Keeps the link to [address] up until [stopKeeping]: connects at once when no link is up or coming up, and
-     * after every unexpected drop issues a pending connect to the kept address, never to another registered sensor.
-     * A failed pending connect is issued again [KEEP_RETRY_MS] later, with no limit, after waiting for the end of a connect
-     * another path is then setting up; a pending connect still waiting is renewed every [KEEP_RENEW_MS]. While keeping, the scan-based retry does not run. A sensor connected by other means
-     * while keeping becomes the kept one.
+     * Keeps the link to [address] up until [stopKeeping]: unless a link is up, issues a pending connect to the kept
+     * address at once (a pending connect already waiting is renewed), and after every unexpected drop, never to another
+     * registered sensor. A failed pending connect is issued again [KEEP_RETRY_MS] later, with no limit; a pending connect
+     * still waiting is renewed every [KEEP_RENEW_MS]. Before each issue, a connect another path is setting up is waited
+     * for, and none is issued if its link comes up. While keeping, the scan-based retry does not run. A sensor connected
+     * by other means while keeping becomes the kept one.
      *
      * Android's own wait for a pending connect can take 10 to 17 s to notice the sensor. So while a pending connect waits,
      * the keeper also scans for the kept address, and connects directly (no pending request, bounded by the manager's own
@@ -248,7 +249,7 @@ public class ImuAutoConnector internal constructor(
         directInFlight = false
         autoConnectJob?.cancel()
         kept = Kept(address, name)
-        if (!sensorManager.isConnected() && !sensorManager.isConnecting()) startKeepLoop(announce = false)
+        if (!sensorManager.isConnected()) startKeepLoop(announce = false)
     }
 
     /** Stops keeping and cancels the keeper's own pending or direct connect; a link that is up stays up. */
