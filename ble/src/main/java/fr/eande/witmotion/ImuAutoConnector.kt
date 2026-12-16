@@ -228,8 +228,8 @@ public class ImuAutoConnector internal constructor(
     /**
      * Keeps the link to [address] up until [stopKeeping]: connects at once when no link is up or coming up, and
      * after every unexpected drop issues a pending connect to the kept address, never to another registered sensor.
-     * A failed pending connect is issued again [KEEP_RETRY_MS] later, with no limit; a pending connect still waiting is
-     * renewed every [KEEP_RENEW_MS]. While keeping, the scan-based retry does not run. A sensor connected by other means
+     * A failed pending connect is issued again [KEEP_RETRY_MS] later, with no limit, after waiting for the end of a connect
+     * another path is then setting up; a pending connect still waiting is renewed every [KEEP_RENEW_MS]. While keeping, the scan-based retry does not run. A sensor connected by other means
      * while keeping becomes the kept one.
      *
      * Android's own wait for a pending connect can take 10 to 17 s to notice the sensor. So while a pending connect waits,
@@ -276,6 +276,10 @@ public class ImuAutoConnector internal constructor(
             var scanResumeAt = loopStart
             if (announce) _reconnectEvents.emit(ReconnectEvent.Started)
             while (true) {
+                // Another path's link in setup: a connect now would close it; the manager's 20 s watchdog bounds the wait
+                if (sensorManager.isConnecting() && !sensorManager.pendingConnectWaiting) {
+                    sensorManager.connectionState.first { it == ConnectionState.CONNECTED || it == ConnectionState.DISCONNECTED }
+                }
                 if (sensorManager.isConnected()) {
                     stopKeeperScan()
                     if (announce) _reconnectEvents.emit(ReconnectEvent.Succeeded)

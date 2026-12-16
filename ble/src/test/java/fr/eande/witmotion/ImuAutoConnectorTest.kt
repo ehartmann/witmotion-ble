@@ -662,6 +662,30 @@ class ImuAutoConnectorTest {
     }
 
     @Test
+    fun `a link another path is setting up when the back-off ends is waited for, not replaced`() = runTest {
+        var settingUp = false
+        every { sensorManager.isConnecting() } answers { settingUp }
+        keeping()
+        runCurrent()
+        unexpectedDisconnects.emit(drop)
+        runCurrent()
+        connectionState.value = ImuSensorManager.ConnectionState.DISCONNECTED
+        runCurrent()
+
+        settingUp = true
+        pendingWaiting = false
+        connectionState.value = ImuSensorManager.ConnectionState.CONNECTING
+        advanceTimeBy(ImuAutoConnector.KEEP_RETRY_MS + 5_000)
+        runCurrent()
+        verify(exactly = 1) { sensorManager.connectByAddress(any(), any(), any()) }
+
+        settingUp = false
+        connectionState.value = ImuSensorManager.ConnectionState.DISCONNECTED
+        runCurrent()
+        verify(exactly = 2) { sensorManager.connectByAddress(kept, "WT9011DCL", true) }
+    }
+
+    @Test
     fun `keep with no link is renewed every 30 s, with no Started`() = runTest {
         every { sensorManager.isConnected() } returns false
         val connector = ImuAutoConnector(sensorManager, store, backgroundScope)
