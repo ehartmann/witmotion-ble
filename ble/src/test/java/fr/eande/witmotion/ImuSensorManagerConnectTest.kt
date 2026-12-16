@@ -137,6 +137,30 @@ class ImuSensorManagerConnectTest {
         assertThat(h.manager.batteryLevel.value).isEqualTo(100)
     }
 
+    @Test fun `a late drop or write answer of the replaced link leaves the new link up and writing`() {
+        h.manager.connect(device)
+        h.connect()
+        val b = GattHarness(h.manager)
+        h.manager.openGatt = { _, _ -> b.gatt }
+        h.manager.connect(ImuSensorDevice(address = "3C:A3:08:65:43:21", name = "WT9011DCL"))
+        b.connect()
+        b.notify(GattHarness.frame())
+        b.forgetWrites()
+        h.manager.configureRate()
+        val inFlight = b.written.size
+
+        h.manager.gattCallback.onCharacteristicWrite(h.gatt, io.mockk.mockk(relaxed = true), BluetoothGatt.GATT_SUCCESS)
+        h.idle(200)
+        assertThat(b.written).hasSize(inFlight)
+        h.manager.gattCallback.onConnectionStateChange(h.gatt, 8, BluetoothProfile.STATE_DISCONNECTED)
+
+        assertThat(h.manager.connectionState.value).isEqualTo(ImuSensorManager.ConnectionState.CONNECTED)
+        assertThat(h.manager.connectedDevice.value).isNotNull()
+        assertThat(drops).isEmpty()
+        b.drain()
+        assertThat(b.written.size).isGreaterThan(inFlight)
+    }
+
     @Test fun `a pending link that came up is not cancelled`() {
         h.manager.connectByAddress(device.address, pending = true)
         h.connect()

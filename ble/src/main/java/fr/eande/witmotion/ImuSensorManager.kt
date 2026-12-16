@@ -656,16 +656,15 @@ public class ImuSensorManager(private val context: Context) {
                 }
                 BluetoothProfile.STATE_DISCONNECTED -> {
                     Log.d(TAG, "Disconnected (status=$status)")
+                    // A late callback from a GATT that connect() already replaced: the new link's state is not its
+                    if (this@ImuSensorManager.gatt.let { it != null && it !== gatt }) return
                     val address = gatt.device?.address
                     val cause = dropCause
                     dropCause = DropCause.LINK_LOST
                     _connectionState.value = ConnectionState.DISCONNECTED
-                    // not a late callback from a GATT that connect() already replaced
-                    if (this@ImuSensorManager.gatt.let { it == null || it == gatt }) {
-                        clockChecks.abort()
-                        pendingInfo.clear()
-                        clearBattery()
-                    }
+                    clockChecks.abort()
+                    pendingInfo.clear()
+                    clearBattery()
                     _connectedDevice.value = null
                     writeCharacteristic = null
                     gattOps.clear()
@@ -785,7 +784,7 @@ public class ImuSensorManager(private val context: Context) {
         }
 
         override fun onCharacteristicWrite(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
-            gattOps.next(gatt)
+            if (this@ImuSensorManager.gatt === gatt) gattOps.next(gatt)
         }
 
         /**
