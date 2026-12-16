@@ -252,6 +252,18 @@ class ShotCycleDetectorTest {
     }
 
     @Test
+    fun `a draw gap whose last second before it was trimmed by a long draw is still reported`() {
+        val d = realisticGapDetector()
+        (hz100(0, 3_000, 1f, 0f, 0f, 1f) + hz100(3_000, 5_000, 25f, 0f, 0f, 1f) +
+            hz100(25_000, 30_000, 1f, 0f, 0.5f, 0.866f) + hz100(30_000, 30_500, 30f, 0f, 0.5f, 0.866f) +
+            hz100(30_500, 34_000, 1f, 0f, 0.5f, 0.866f) + hz100(34_000, 34_010, 1f, 3f, 0.5f, 0.866f) +
+            hz100(34_010, 38_000, 1f, 0f, 0.5f, 0.866f)).forEach(d::onSample)
+        d.flush()
+
+        assertThat(lost).containsExactly(ShotCycleDetector.LostShot(3_991, 4_990, 25_000))
+    }
+
+    @Test
     fun `a gap that cut the raise, back in the pause before the draw, is a shot, not lost`() {
         val d = realisticGapDetector()
         (hz100(0, 2_000, 1f, 0f, 0.866f, 0.5f) + hz100(2_000, 3_000, 30f, 0f, 0.707f, 0.707f) +

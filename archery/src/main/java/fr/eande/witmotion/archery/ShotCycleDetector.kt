@@ -319,7 +319,9 @@ public class ShotCycleDetector(
         val hold = phases[r - 1]
         val aim = (hold.startIndex..hold.endIndex).filter { buffer[it].timestamp - buffer[hold.startIndex].timestamp < 1_000 }
         fun atAim(indices: List<Int>) = analyzer.gravityAngleDeg(buffer, indices, aim) <= analyzer.raiseEndTiltDeg
-        if (atAim(reference(g)) && !atAim(after(g))) lost = g
+        val before = reference(g)
+        // its last second trimmed by a long draw: the bow's attitude before the gap is unknown
+        if (before.isEmpty() || atAim(before) && !atAim(after(g))) lost = g
         gapHold = null
     }
 
