@@ -36,6 +36,12 @@ import fr.eande.witmotion.ImuSample
  * gap is more than `raiseEndTiltDeg` off its attitude in that HOLD. The release may have been in the gap, so the app
  * can offer to add the arrow by hand; a let-down during the gap reads the same. A bow still up after the gap (the
  * pause between a raise and the draw) is not reported, nor a release whose bow is back within that angle by then.
+ * A gap that cuts a DRAW before any release, or a gap while idle across which the gravity turned by
+ * `raiseMinTiltDeg` or more (the window then opens at the first sample after it, as a DRAW), is judged later:
+ * when a release follows, it is reported if the bow over the last second before the gap was within
+ * `raiseEndTiltDeg` of that release's aim and the bow just after the gap was not (a raise cut by the gap is not
+ * reported, as it was not at the aim); with no release, when the gap leaves the buffer or at a reset, it is reported
+ * unless the bow just after the gap is within `raiseEndTiltDeg` of its attitude over that last second.
  * One still open when the timestamps restart is dropped: its timestamps belong to the recording that ended.
  *
  * Thread safety: [onSample] and [flush] are synchronized to allow safe calls from
@@ -75,7 +81,9 @@ public class ShotCycleDetector(
 
     /**
      * A HOLD that a link gap cut, from [gapStartTimestamp] (the last sample before it) to [gapEndTimestamp]
-     * (the first after), and that did not end in a release: the release may have been in the gap.
+     * (the first after), and that did not end in a release: the release may have been in the gap. For a gap that cut
+     * a DRAW or an idle stretch, [holdStartTimestamp] is where the last second before the gap starts, or the DRAW's
+     * start when later.
      */
     public data class LostShot(val holdStartTimestamp: Long, val gapStartTimestamp: Long, val gapEndTimestamp: Long)
 
@@ -135,6 +143,8 @@ public class ShotCycleDetector(
     private var floorT = Long.MIN_VALUE
     /** A HOLD a link gap cut, while it is not yet known whether a release or movement follows it. */
     private var gapHold: LostShot? = null
+    /** [gapHold] cut a DRAW, or an idle stretch across which the bow turned. */
+    private var gapInDraw = false
     /** A lost shot to deliver once the lock is released. */
     private var lost: LostShot? = null
 
@@ -205,14 +215,22 @@ public class ShotCycleDetector(
         if (gap) floorT = sample.timestamp
         buffer.add(sample)
         if (shotStartIndex == null) {
+            val g = if (gap) buffer[buffer.size - 2].timestamp.let { LostShot(it - 999, it, sample.timestamp) } else null
+            val turned = g != null && analyzer.gravityAngleDeg(buffer, reference(g), listOf(buffer.lastIndex)) >= analyzer.raiseMinTiltDeg
             while (sample.timestamp - buffer.first().timestamp > idleKeepMs) buffer.removeFirst()
-            // Idle, every buffered sample stayed under the draw threshold: the phases are one IDLE until one does not
-            if (analyzer.gyroMagnitude(sample) <= analyzer.drawThreshold) {
+            if (turned) {
+                // The bow turned in the gap: unknown movement, so the first sample after it is a DRAW
+                scan = PhaseScan.drawAt(buffer.lastIndex)
+                gapHold = g
+                gapInDraw = true
+            } else if (analyzer.gyroMagnitude(sample) <= analyzer.drawThreshold) {
+                // Idle, every buffered sample stayed under the draw threshold: the phases are one IDLE until one does not
                 livePhase = ShotPhase.IDLE
                 liveSince = sample.timestamp
                 return null
+            } else {
+                scan = PhaseScan()
             }
-            scan = PhaseScan()
         }
 
         phaseSteps += buffer.size - scan.next
@@ -238,16 +256,22 @@ public class ShotCycleDetector(
     /**
      * Notes a HOLD that a link gap cuts before any release, and reports it lost once the segment after it is not
      * a RELEASE (a DRAW only once it is older than `releaseWindowMs`, as it may still read RELEASE), or once the HOLD
-     * has left the buffer; [reset] reports one still open, except on a timestamp restart.
+     * has left the buffer; [reset] reports one still open, except on a timestamp restart. A DRAW that a gap cuts is
+     * watched by [watchGapDraw].
      */
     private fun watchGapHold(phases: List<BowMovementAnalyzer.PhaseSegment>, gap: Boolean) {
         if (gap && !releaseSeen) {
             val before = phases.first { it.endIndex >= buffer.size - 2 }
-            if (before.phase == ShotPhase.HOLD) {
-                gapHold = LostShot(buffer[before.startIndex].timestamp, buffer[buffer.size - 2].timestamp, buffer.last().timestamp)
+            // A segment starting at the sample after the gap follows an idle stretch, which the gap did not cut
+            if (before.startIndex <= buffer.size - 2 && (before.phase == ShotPhase.HOLD || before.phase == ShotPhase.DRAW)) {
+                val gapStart = buffer[buffer.size - 2].timestamp
+                val from = buffer[before.startIndex].timestamp
+                gapInDraw = before.phase == ShotPhase.DRAW
+                gapHold = LostShot(if (gapInDraw) maxOf(from, gapStart - 999) else from, gapStart, buffer.last().timestamp)
             }
         }
         val g = gapHold ?: return
+        if (gapInDraw) return watchGapDraw(phases, g)
         val i = phases.indexOfFirst { buffer[it.endIndex].timestamp >= g.gapStartTimestamp }
         val cut = i < 0 || buffer[phases[i].startIndex].timestamp > g.gapStartTimestamp
         val next = phases.getOrNull(i + 1)
@@ -261,14 +285,42 @@ public class ShotCycleDetector(
     }
 
     /**
+     * Judges a DRAW that gap [g] cut (or an idle stretch across which the bow turned) once a RELEASE follows the gap:
+     * lost when the bow was at that release's aim before the gap and was not in the 100 ms after it, the attitude of
+     * a shot already gone. A raise cut by the gap was not at the aim, and a draw at the aim that goes on after the gap
+     * is still there, so neither is reported. With no release, it is judged as a cut HOLD when it leaves the buffer
+     * or at [reset].
+     */
+    private fun watchGapDraw(phases: List<BowMovementAnalyzer.PhaseSegment>, g: LostShot) {
+        val r = phases.indexOfFirst { it.phase == ShotPhase.RELEASE && buffer[it.startIndex].timestamp >= g.gapEndTimestamp }
+        if (r < 0) {
+            if (buffer.first().timestamp > g.gapEndTimestamp) {
+                reportUnlessStillUp(g)
+                gapHold = null
+            }
+            return
+        }
+        val hold = phases[r - 1]
+        val aim = (hold.startIndex..hold.endIndex).filter { buffer[it].timestamp - buffer[hold.startIndex].timestamp < 1_000 }
+        fun atAim(indices: List<Int>) = analyzer.gravityAngleDeg(buffer, indices, aim) <= analyzer.raiseEndTiltDeg
+        if (atAim(reference(g)) && !atAim(after(g))) lost = g
+        gapHold = null
+    }
+
+    /** The samples [g]'s bow is judged against: the first second of its cut HOLD, or the last second before the gap. */
+    private fun reference(g: LostShot) =
+        buffer.indices.filter { buffer[it].timestamp in g.holdStartTimestamp..minOf(g.gapStartTimestamp, g.holdStartTimestamp + 999) }
+
+    /** The samples of the 100 ms after [g]. */
+    private fun after(g: LostShot) = buffer.indices.filter { buffer[it].timestamp in g.gapEndTimestamp until g.gapEndTimestamp + 100 }
+
+    /**
      * Reports [g] lost unless the bow, in the 100 ms after the gap, is within `raiseEndTiltDeg` of its attitude over
-     * the first second of the cut HOLD: still up, as in the pause between a raise and the draw, it was not shot.
-     * Without those samples, it is reported.
+     * the first second of the cut HOLD (or the last second before a cut DRAW): still up, as in the pause between a
+     * raise and the draw, it was not shot. Without those samples, it is reported.
      */
     private fun reportUnlessStillUp(g: LostShot) {
-        val hold = buffer.indices.filter { buffer[it].timestamp in g.holdStartTimestamp..minOf(g.gapStartTimestamp, g.holdStartTimestamp + 999) }
-        val after = buffer.indices.filter { buffer[it].timestamp in g.gapEndTimestamp until g.gapEndTimestamp + 100 }
-        if (!(analyzer.gravityAngleDeg(buffer, hold, after) <= analyzer.raiseEndTiltDeg)) lost = g
+        if (!(analyzer.gravityAngleDeg(buffer, reference(g), after(g)) <= analyzer.raiseEndTiltDeg)) lost = g
     }
 
     /**
@@ -327,7 +379,7 @@ public class ShotCycleDetector(
         val shot = DetectedShot(
             samples = buffer.subList(start, buffer.size).toList(),
             // From the last draw: a still pause between the raise and the draw is not the aim's hold
-            metrics = analyzer.metrics(buffer.subList(drawStart, buffer.size)),
+            metrics = analyzer.metrics(buffer.subList(drawStart, buffer.size), fromDraw = true),
             raiseStartTimestamp = raise,
             drawStartTimestamp = time(b?.drawStartIndex),
             holdStartTimestamp = time(b?.holdStartIndex),
@@ -340,6 +392,7 @@ public class ShotCycleDetector(
     private fun reset() {
         gapHold?.let(::reportUnlessStillUp)
         gapHold = null
+        gapInDraw = false
         livePhase = ShotPhase.IDLE
         if (buffer.isNotEmpty()) liveSince = buffer.last().timestamp
         floorT = Long.MIN_VALUE

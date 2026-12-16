@@ -209,6 +209,78 @@ class ShotCycleDetectorTest {
         assertThat(lost).isEmpty()
     }
 
+    /** 100 Hz samples over [[from], [until]): [gyro] °/s about x, acceleration ([ax], [ay], [az]) g. */
+    private fun hz100(from: Long, until: Long, gyro: Float, ax: Float, ay: Float, az: Float) =
+        (from until until step 10).map { ImuSample(it, acceleration = floatArrayOf(ax, ay, az), gyroscope = floatArrayOf(gyro, 0f, 0f)) }
+
+    private fun realisticGapDetector() =
+        ShotCycleDetector(onShotLostInGap = { lost.add(it) }, onShotDetected = { detectedShots.add(it) })
+
+    @Test
+    fun `a release inside a gap that cut the draw is reported lost`() {
+        val d = realisticGapDetector()
+        (hz100(0, 3_000, 1f, 0f, 0f, 1f) + hz100(3_000, 5_000, 25f, 0f, 0f, 1f) +
+            hz100(10_000, 10_500, 30f, 0f, 0.5f, 0.866f) + hz100(10_500, 15_010, 1f, 0f, 0.5f, 0.866f)).forEach(d::onSample)
+        d.flush()
+
+        assertThat(detectedShots).isEmpty()
+        assertThat(lost).containsExactly(ShotCycleDetector.LostShot(3_991, 4_990, 10_000))
+    }
+
+    @Test
+    fun `a release inside a gap that cut the draw, then the next shot, reports the lost one first`() {
+        val delivered = mutableListOf<String>()
+        val d = ShotCycleDetector(onShotLostInGap = { delivered += "lost" }, onShotDetected = { delivered += "shot" })
+        (hz100(0, 3_000, 1f, 0f, 0f, 1f) + hz100(3_000, 5_000, 25f, 0f, 0f, 1f) +
+            hz100(8_000, 9_000, 1f, 0f, 0.5f, 0.866f) + hz100(9_000, 10_000, 30f, 0f, 0f, 1f) +
+            hz100(10_000, 12_000, 1f, 0f, 0f, 1f) + hz100(12_000, 12_010, 1f, 3f, 0f, 1f) +
+            hz100(12_010, 15_100, 2f, 0f, 0.5f, 0.866f)).forEach(d::onSample)
+
+        assertThat(delivered).containsExactly("lost", "shot").inOrder()
+    }
+
+    @Test
+    fun `a gap that cut the raise, back in the pause before the draw, is a shot, not lost`() {
+        val d = realisticGapDetector()
+        (hz100(0, 2_000, 1f, 0f, 0.866f, 0.5f) + hz100(2_000, 3_000, 30f, 0f, 0.707f, 0.707f) +
+            hz100(5_000, 5_800, 1f, 0f, 0f, 1f) + hz100(5_800, 7_000, 25f, 0f, 0f, 1f) +
+            hz100(7_000, 9_000, 1f, 0f, 0f, 1f) + hz100(9_000, 9_010, 1f, 3f, 0f, 1f) +
+            hz100(9_010, 12_100, 2f, 0f, 0.5f, 0.866f)).forEach(d::onSample)
+        d.flush()
+
+        assertThat(detectedShots).hasSize(1)
+        assertThat(lost).isEmpty()
+    }
+
+    @Test
+    fun `a gap while idle with the link back during the aim gives the shot, not a lost one`() {
+        // 4 s, and 12 s as a pending reconnect can take: longer than the idle buffer
+        for (gapMs in listOf(4_000L, 12_000L)) {
+            val back = 5_000 + gapMs
+            val d = realisticGapDetector()
+            (hz100(0, 5_000, 1f, 0f, 0.866f, 0.5f) + hz100(back, back + 2_000, 1f, 0f, 0f, 1f) +
+                hz100(back + 2_000, back + 2_010, 1f, 3f, 0f, 1f) + hz100(back + 2_010, back + 2_410, 40f, 0f, 0f, 1f) +
+                hz100(back + 2_410, back + 6_010, 1f, 0f, 0.5f, 0.866f)).forEach(d::onSample)
+            d.flush()
+
+            assertThat(detectedShots.map { it.releaseTimestamp }).containsExactly(back + 2_000)
+            assertThat(detectedShots.single().metrics!!.holdTimeMs).isEqualTo(1_980L)
+            assertThat(lost).isEmpty()
+            detectedShots.clear()
+        }
+    }
+
+    @Test
+    fun `a gap while idle on a bow that did not move reports nothing, even with a jolt after it`() {
+        val d = realisticGapDetector()
+        (hz100(0, 5_000, 1f, 0f, 0.866f, 0.5f) + hz100(9_000, 11_000, 1f, 0f, 0.866f, 0.5f) +
+            hz100(11_000, 11_010, 1f, 2.5f, 0.866f, 0.5f) + hz100(11_010, 15_010, 1f, 0f, 0.866f, 0.5f)).forEach(d::onSample)
+        d.flush()
+
+        assertThat(detectedShots).isEmpty()
+        assertThat(lost).isEmpty()
+    }
+
     @Test
     fun `idle samples do not rerun the phase detection`() {
         val detector = ShotCycleDetector(onShotDetected = { detectedShots.add(it) })

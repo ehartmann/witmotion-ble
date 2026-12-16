@@ -98,7 +98,7 @@ table, maybe 20) is detected and logged (`Timestamp frames are N bytes`).
 ```kotlin
 val detector = ShotCycleDetector(
     onPhase = { live -> /* LivePhase(phase, sinceTimestamp): once per change */ },
-    onShotLostInGap = { lost -> /* LostShot: a link gap cut a hold that no release followed; offer to add the arrow */ },
+    onShotLostInGap = { lost -> /* LostShot: a release may have been in a link gap; offer to add the arrow */ },
     onShotDetected = { shot -> /* DetectedShot: samples from RAISE_LEAD_MS (1 s) before the raise, boundary timestamps */ }
 )
 val b = analyzer.shotBoundaries(samples)        // ShotBoundaries: raise, draw, hold, release indices; null without them
@@ -234,6 +234,10 @@ latency the stack reports through the hidden `BluetoothGattCallback.onConnection
 (as Nordic's Android-BLE-Library does) and the rate register read back.
 
 ## Changelog
+
+### Unreleased
+
+- **Fix, behaviour change (more `LostShot` reports, and some shots that were lost):** a link gap that cuts a DRAW before any release, or a gap while idle across which the bow's gravity turned by `raiseMinTiltDeg` (20°) or more, is now watched too; 0.10.0 watched only a gap that cut a HOLD, so a release inside a gap that began in a draw, or a release seen after an idle gap, was lost with no report. After a turned idle gap, the window opens at the first sample after the gap as a DRAW, so a hold and a release seen once the link is back give a shot (before, the release read as a draw and the window was dropped silently). Such a shot's samples start at that first sample, with no raise. A bow that did not turn across an idle gap stays idle as before, so a jolt on a bow at rest after a reconnect is still not a shot. Such a gap is judged when a release follows it: it is reported if the bow over the last second before the gap was within `raiseEndTiltDeg` (10°) of that release's aim and the bow in the 100 ms after the gap was not, so a raise cut by the gap is not reported when its shot follows. With no release, it is reported when the gap leaves the window, at `flush()` or when the window is dropped, unless the bow after the gap is within 10° of its attitude before it; this can come up to about 30 s after the gap. For these gaps `LostShot.holdStartTimestamp` is where that last second starts. Expect more `LostShot` reports: a raise cut by a gap then let down, or a bow lowered during an idle gap, now reports one. A shot whose release was in a gap that cut its draw and whose bow is back within 10° of the aim 100 ms after the gap, or whose draw was blended with the raise in the last second before the gap, is still lost silently. `DetectedShot.metrics` of a shot opened by a turned idle gap measure its hold; a fresh `detectPhases` over its samples starts IDLE and does not find its release.
 
 ### 0.10.1
 
