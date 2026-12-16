@@ -293,6 +293,24 @@ class ShotCycleDetectorTest {
     }
 
     @Test
+    fun `flush within 3 s of a release in a window a turned idle gap opened`() {
+        val straight = realisticGapDetector()
+        (hz100(0, 5_000, 1f, 0f, 0.866f, 0.5f) + hz100(9_000, 11_000, 1f, 0f, 0f, 1f) +
+            hz100(11_000, 11_010, 1f, 3f, 0f, 1f) + hz100(11_010, 12_000, 2f, 0f, 0.5f, 0.866f)).forEach(straight::onSample)
+        straight.flush()
+        assertThat(detectedShots).isEmpty()
+        assertThat(lost).hasSize(1)
+
+        val drawn = realisticGapDetector()
+        (hz100(0, 5_000, 1f, 0f, 0.866f, 0.5f) + hz100(9_000, 10_000, 1f, 0f, 0f, 1f) +
+            hz100(10_000, 11_000, 30f, 0f, 0f, 1f) + hz100(11_000, 13_000, 1f, 0f, 0f, 1f) +
+            hz100(13_000, 13_010, 1f, 3f, 0f, 1f) + hz100(13_010, 14_000, 2f, 0f, 0.5f, 0.866f)).forEach(drawn::onSample)
+        drawn.flush()
+        val shot = detectedShots.single()
+        assertThat(listOf(shot.drawStartTimestamp, shot.holdStartTimestamp, shot.releaseTimestamp)).containsExactly(10_000L, 11_000L, 13_000L).inOrder()
+    }
+
+    @Test
     fun `a gap while idle on a bow that did not move reports nothing, even with a jolt after it`() {
         val d = realisticGapDetector()
         (hz100(0, 5_000, 1f, 0f, 0.866f, 0.5f) + hz100(9_000, 11_000, 1f, 0f, 0.866f, 0.5f) +
