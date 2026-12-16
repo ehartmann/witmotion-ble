@@ -37,9 +37,10 @@ class ImuSensorManagerClockCheckTest {
 
     @Test
     fun `the disconnected callback aborts a running check`() {
+        val link = GattHarness(manager).gatt
         val check = manager.clockChecks.begin()
 
-        manager.gattCallback.onConnectionStateChange(mockk<BluetoothGatt>(relaxed = true), 0, BluetoothProfile.STATE_DISCONNECTED)
+        manager.gattCallback.onConnectionStateChange(link, 0, BluetoothProfile.STATE_DISCONNECTED)
 
         assertAborted(check)
     }

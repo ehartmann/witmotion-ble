@@ -497,6 +497,9 @@ public class ImuSensorManager(private val context: Context) {
     public fun connect(device: ImuSensorDevice): Unit = open(device, pending = false)
 
     private fun open(device: ImuSensorDevice, pending: Boolean) {
+        // Detached first, so its drop, reported while it closes or later, is a stranger's to the callback
+        val old = gatt
+        gatt = null
         val request = connectRequest.incrementAndGet()
         stopScan()
         pendingConnect = pending
@@ -511,15 +514,14 @@ public class ImuSensorManager(private val context: Context) {
         pendingInfo.clear()
         clearBattery()
 
-        gatt?.let { old ->
+        old?.let {
             try {
-                old.disconnect()
-                old.close()
+                it.disconnect()
+                it.close()
             } catch (e: Exception) {
                 Log.w(TAG, "Error closing previous GATT", e)
             }
         }
-        gatt = null
         writeCharacteristic = null
         gattOps.clear()
 
@@ -662,8 +664,8 @@ public class ImuSensorManager(private val context: Context) {
                 }
                 BluetoothProfile.STATE_DISCONNECTED -> {
                     Log.d(TAG, "Disconnected (status=$status)")
-                    // A late callback from a GATT that connect() already replaced: the new link's state is not its
-                    if (this@ImuSensorManager.gatt.let { it != null && it !== gatt }) return
+                    // A late callback from a GATT that connect() or disconnect() already let go: the state is not its
+                    if (this@ImuSensorManager.gatt !== gatt) return
                     val address = gatt.device?.address
                     val cause = dropCause
                     dropCause = DropCause.LINK_LOST
@@ -678,15 +680,13 @@ public class ImuSensorManager(private val context: Context) {
                     mainHandler.removeCallbacks(connectWatchdog)
                     mainHandler.removeCallbacks(noStreamWatchdog)
                     stopStreamWatch()
-                    if (this@ImuSensorManager.gatt == gatt) {
-                        pendingConnect = false
-                        try {
-                            gatt.close()
-                        } catch (e: Exception) {
-                            Log.w(TAG, "GATT close failed", e)
-                        }
-                        this@ImuSensorManager.gatt = null
+                    pendingConnect = false
+                    try {
+                        gatt.close()
+                    } catch (e: Exception) {
+                        Log.w(TAG, "GATT close failed", e)
                     }
+                    this@ImuSensorManager.gatt = null
                     // A user tapping "Disconnect" already tore the connection down itself
                     // (see disconnect()) — only an unprompted drop should trigger a reconnect.
                     if (userInitiatedDisconnect) {
