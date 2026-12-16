@@ -34,7 +34,7 @@ dependencyResolutionManagement {
 }
 
 // app/build.gradle.kts
-implementation("fr.eande.witmotion:archery:0.10.1") // pulls :ble; or fr.eande.witmotion:ble alone
+implementation("fr.eande.witmotion:archery:0.10.2") // pulls :ble; or fr.eande.witmotion:ble alone
 ```
 
 To develop an app against a local checkout instead, add to its `settings.gradle.kts`
@@ -44,12 +44,12 @@ and build with `-Pwitmotion.local`; the included build then needs the same AGP v
 ### Releasing
 
 ```bash
-git tag v0.10.1 && git push origin v0.10.1
+git tag v0.10.2 && git push origin v0.10.2
 ```
 
 The Release workflow runs the unit tests and lint, builds the AARs with that version and creates
 the release, its notes listing the commits since the previous tag. Locally:
-`./gradlew publishAllPublicationsToReleaseRepository -PlibVersion=0.10.1` writes the same
+`./gradlew publishAllPublicationsToReleaseRepository -PlibVersion=0.10.2` writes the same
 files to `build/release-repo/`.
 
 ### API
@@ -98,7 +98,7 @@ table, maybe 20) is detected and logged (`Timestamp frames are N bytes`).
 ```kotlin
 val detector = ShotCycleDetector(
     onPhase = { live -> /* LivePhase(phase, sinceTimestamp): once per change */ },
-    onShotLostInGap = { lost -> /* LostShot: a link gap cut a hold that no release followed; offer to add the arrow */ },
+    onShotLostInGap = { lost -> /* LostShot: a release may have been in a link gap; offer to add the arrow */ },
     onShotDetected = { shot -> /* DetectedShot: samples from RAISE_LEAD_MS (1 s) before the raise, boundary timestamps */ }
 )
 val b = analyzer.shotBoundaries(samples)        // ShotBoundaries: raise, draw, hold, release indices; null without them
@@ -234,6 +234,20 @@ latency the stack reports through the hidden `BluetoothGattCallback.onConnection
 (as Nordic's Android-BLE-Library does) and the rate register read back.
 
 ## Changelog
+
+### 0.10.2
+
+- **Fix, behaviour change (more `LostShot` reports, and some shots that were lost):** a link gap that cuts a DRAW before any release, or a gap while idle across which the bow's gravity turned by `raiseMinTiltDeg` (20°) or more, is now watched too; 0.10.0 watched only a gap that cut a HOLD, so a release inside a gap that began in a draw, or a release seen after an idle gap, was lost with no report. After a turned idle gap, the window opens at the first sample after the gap as a DRAW. A hold and a release seen straight after it (the link back during the aim) are reported as a `LostShot` and give no shot, and that arrow's samples are not kept: a bow resting at its new attitude and then jolted over 2 g reads the same, and a banner the archer can dismiss is preferred to a ghost arrow (before, nothing was reported). A draw seen after the gap gives a shot as usual. A bow that did not turn across an idle gap stays idle as before, so a jolt on a bow at rest after a reconnect is still not a shot. Such a gap is judged when a release follows it: it is reported if the bow over the last second before the gap was within `raiseEndTiltDeg` (10°) of that release's aim and the bow in the 100 ms after the gap was not, so a raise cut by the gap is not reported when its shot follows. With no release, it is reported when the gap leaves the window, at `flush()` or when the window is dropped, unless the bow after the gap is within 10° of its attitude before it; this can come up to about 30 s after the gap. A draw gap whose last second before it was dropped by a long draw's restart is reported, its attitude being unknown. A gap still open when another one comes is judged then, as at a reset, before the new one replaces it (before, any open gap was dropped silently). For these gaps `LostShot.holdStartTimestamp` is where that last second starts. Expect more `LostShot` reports: a raise cut by a gap then let down, or a bow lowered during an idle gap, now reports one. A shot whose release was in a gap that cut its draw and whose bow is back within 10° of the aim 100 ms after the gap, or whose draw was blended with the raise in the last second before the gap, is still lost silently.
+- **Fix:** after its 2 s back-off, the keeper no longer replaces a connect another path started meanwhile (a direct connect from a scan or the app) while that connect is still being set up: it waits for that connect to end (CONNECTED or DISCONNECTED, bounded by the manager's 20 s watchdog) and issues its pending connect only if the link did not come up. Before, the replacement could cost 10 to 17 s more of outage.
+- **Fix:** `keep()` called while the keeper's own pending connect waits (a second `keep()` during an outage) no longer stops the keeper: before, it cancelled the loop and started none, so there were no more renewals and no scan until the next drop. `keep()` now starts the loop whenever no link is up; the loop renews a waiting pending connect at once and waits for a connect another path is setting up.
+- **Fix:** the stream watchdog no longer counts the time the sample listeners take as silence: while samples are being delivered, it waits instead of probing. Before, a listener that blocked the BLE thread for about 1.5 s made it probe, and the probe's answer, queued behind that thread, came too late, so a healthy link was dropped as `LINK_LOST`. A listener that never returns now never trips the watchdog either.
+- **Fix:** a late `STATE_DISCONNECTED` or write answer from a GATT that `connect()` already replaced is ignored. Before, a late drop marked the new link DISCONNECTED, cleared its device, its write characteristic (so every setting write, the rate included, was skipped silently) and its watchdogs, and emitted a `LinkDrop`; a late write answer released the new link's next write before its own answer. `connect()` now lets go of the old GATT before it closes it, and a `STATE_DISCONNECTED` is acted on only for the GATT the manager holds, so a drop the old GATT reports while it is being closed no longer ends the new attempt either. Only a callback already in flight when the old GATT was closed can do this.
+- **Fix:** after skipped bytes, a `55 71` register reply is taken only when a header or the end of the notification follows it, as a `55 61` frame already was. Before, a `55 71` inside a payload could be read as a reply and set `rateMismatch`, raise `restartNeeded` or give a wrong battery value. The odds were negligible (about 2⁻³² per position).
+- **Fix:** a `disconnect()` on another thread can no longer fall between a posted connect's check and the assignment of its GATT, which left a link opening after the disconnect. Witness calls both on Main, where this cannot happen.
+- **For callers:** `flush()` empties the window, so a consumer that flushes on every link drop never shows the detector the gap and gets no `LostShot` for it, whatever phase the gap cut. Flush on a drop only when a release is pending (the last `onPhase` was RELEASE or FOLLOW_THROUGH).
+- **Known limitation:** after a gap while idle across which the bow turned 20° or more, with no shot after it (a bow lowered, put down or picked up while the link was out), a `LostShot` is reported when the gap leaves the window, at `flush()` or at a reset, unless the bow is back within 10° of its attitude before the gap. Expect such false banners after an outage at rest; the archer dismisses them.
+- **Known limitation:** `connect()`, `connectByAddress()` and the GATT callbacks are meant for Main. Called on another thread, `connect()` still changes the manager's link, flags and watchdogs with no lock against a callback running at the same time; only the posted GATT opening is guarded against `disconnect()`. A callback that would come in the microseconds between `connectGatt` returning and its GATT being stored is taken for a stranger's. Witness calls them on Main.
+- **Not changed:** frames delayed rather than lost (a burst after a stall) are still dated by their arrival, so a release inside such a burst can be dated up to the stall late. Whether the WT9011DCL queues frames through a fade needs a device measurement first (`runClockCheck` near the edge of range).
 
 ### 0.10.1
 

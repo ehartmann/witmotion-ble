@@ -247,6 +247,8 @@ public class ImuSensorManager(private val context: Context) {
     @Volatile private var streamSeen = false
     @Volatile private var notifyCccd: BluetoothGattDescriptor? = null
     @Volatile private var lastPacketAt = 0L
+    /** Samples are being handed to the listeners: the time they take is not silence on the link. */
+    @Volatile private var delivering = false
     /** The start of a frame the last notification cut, completed by the next one. */
     @Volatile private var frameRest = ByteArray(0)
     /** Whether [frameRest] was cut in the timestamp format: a rest of the other format is dropped. */
@@ -283,7 +285,7 @@ public class ImuSensorManager(private val context: Context) {
                 streamWatched = false
                 return
             }
-            if (SystemClock.elapsedRealtime() - lastPacketAt < STREAM_TIMEOUT_MS) {
+            if (delivering || SystemClock.elapsedRealtime() - lastPacketAt < STREAM_TIMEOUT_MS) {
                 mainHandler.postDelayed(this, STREAM_CHECK_MS)
                 return
             }
@@ -495,6 +497,9 @@ public class ImuSensorManager(private val context: Context) {
     public fun connect(device: ImuSensorDevice): Unit = open(device, pending = false)
 
     private fun open(device: ImuSensorDevice, pending: Boolean) {
+        // Detached first, so its drop, reported while it closes or later, is a stranger's to the callback
+        val old = gatt
+        gatt = null
         val request = connectRequest.incrementAndGet()
         stopScan()
         pendingConnect = pending
@@ -509,15 +514,14 @@ public class ImuSensorManager(private val context: Context) {
         pendingInfo.clear()
         clearBattery()
 
-        gatt?.let { old ->
+        old?.let {
             try {
-                old.disconnect()
-                old.close()
+                it.disconnect()
+                it.close()
             } catch (e: Exception) {
                 Log.w(TAG, "Error closing previous GATT", e)
             }
         }
-        gatt = null
         writeCharacteristic = null
         gattOps.clear()
 
@@ -543,15 +547,17 @@ public class ImuSensorManager(private val context: Context) {
         }
 
         val runConnect = Runnable {
-            // Posted from another thread, it may run after a disconnect or a newer connect: it then opens nothing
-            if (request != connectRequest.get()) return@Runnable
-            try {
-                gatt = openGatt(bleDevice, pending)
-                if (gatt == null && pending) refuse()
-                Log.d(TAG, "Connecting to ${device.name}...")
-            } catch (e: SecurityException) {
-                Log.e(TAG, "connectGatt denied (missing runtime permission?)", e)
-                refuse()
+            synchronized(connectLock) {
+                // Posted from another thread, it may run after a disconnect or a newer connect: it then opens nothing
+                if (request != connectRequest.get()) return@Runnable
+                try {
+                    gatt = openGatt(bleDevice, pending)
+                    if (gatt == null && pending) refuse()
+                    Log.d(TAG, "Connecting to ${device.name}...")
+                } catch (e: SecurityException) {
+                    Log.e(TAG, "connectGatt denied (missing runtime permission?)", e)
+                    refuse()
+                }
             }
         }
         if (Looper.myLooper() == Looper.getMainLooper()) {
@@ -563,6 +569,8 @@ public class ImuSensorManager(private val context: Context) {
 
     @Volatile private var pendingConnect = false
     private val connectRequest = AtomicInteger()
+    /** A disconnect() off Main falls before a posted connect's check or after its GATT is set, never between. */
+    private val connectLock = Any()
 
     internal var openGatt: (device: BluetoothDevice, autoConnect: Boolean) -> BluetoothGatt? = { device, autoConnect ->
         // The API 37 settings-based overload can replace this once minSdk reaches 37
@@ -610,12 +618,14 @@ public class ImuSensorManager(private val context: Context) {
     }
 
     public fun disconnect() {
-        connectRequest.incrementAndGet()
-        pendingConnect = false
-        userInitiatedDisconnect = true
-        gatt?.disconnect()
-        gatt?.close()
-        gatt = null
+        synchronized(connectLock) {
+            connectRequest.incrementAndGet()
+            pendingConnect = false
+            userInitiatedDisconnect = true
+            gatt?.disconnect()
+            gatt?.close()
+            gatt = null
+        }
         writeCharacteristic = null
         gattOps.clear()
         mainHandler.removeCallbacks(batteryRefresh)
@@ -654,16 +664,15 @@ public class ImuSensorManager(private val context: Context) {
                 }
                 BluetoothProfile.STATE_DISCONNECTED -> {
                     Log.d(TAG, "Disconnected (status=$status)")
+                    // A late callback from a GATT that connect() or disconnect() already let go: the state is not its
+                    if (this@ImuSensorManager.gatt !== gatt) return
                     val address = gatt.device?.address
                     val cause = dropCause
                     dropCause = DropCause.LINK_LOST
                     _connectionState.value = ConnectionState.DISCONNECTED
-                    // not a late callback from a GATT that connect() already replaced
-                    if (this@ImuSensorManager.gatt.let { it == null || it == gatt }) {
-                        clockChecks.abort()
-                        pendingInfo.clear()
-                        clearBattery()
-                    }
+                    clockChecks.abort()
+                    pendingInfo.clear()
+                    clearBattery()
                     _connectedDevice.value = null
                     writeCharacteristic = null
                     gattOps.clear()
@@ -671,15 +680,13 @@ public class ImuSensorManager(private val context: Context) {
                     mainHandler.removeCallbacks(connectWatchdog)
                     mainHandler.removeCallbacks(noStreamWatchdog)
                     stopStreamWatch()
-                    if (this@ImuSensorManager.gatt == gatt) {
-                        pendingConnect = false
-                        try {
-                            gatt.close()
-                        } catch (e: Exception) {
-                            Log.w(TAG, "GATT close failed", e)
-                        }
-                        this@ImuSensorManager.gatt = null
+                    pendingConnect = false
+                    try {
+                        gatt.close()
+                    } catch (e: Exception) {
+                        Log.w(TAG, "GATT close failed", e)
                     }
+                    this@ImuSensorManager.gatt = null
                     // A user tapping "Disconnect" already tore the connection down itself
                     // (see disconnect()) — only an unprompted drop should trigger a reconnect.
                     if (userInitiatedDisconnect) {
@@ -783,7 +790,7 @@ public class ImuSensorManager(private val context: Context) {
         }
 
         override fun onCharacteristicWrite(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
-            gattOps.next(gatt)
+            if (this@ImuSensorManager.gatt === gatt) gattOps.next(gatt)
         }
 
         /**
@@ -878,22 +885,27 @@ public class ImuSensorManager(private val context: Context) {
                 )
                 // a reset since the read wins: its clock is not to be overwritten
                 recordingClock.compareAndSet(clock, RecordingClock(clock.start, samples.last().timestamp))
-                samples.forEach { sample ->
-                    sampleListeners.forEach { listener ->
-                        runCatching { listener(sample) }.onSuccess {
-                            if (failingListeners.isNotEmpty()) failingListeners.remove(listener)
-                        }.onFailure {
-                            if (failingListeners.add(listener)) {
-                                _linkStats.update { s -> s.copy(listenerFailures = s.listenerFailures + 1) }
-                            }
-                            val now = SystemClock.elapsedRealtime()
-                            val last = failedListeners[listener]
-                            if (last == null || now - last >= LISTENER_LOG_INTERVAL_MS) {
-                                failedListeners[listener] = now
-                                Log.e(TAG, "sample listener failed (${_linkStats.value.listenerFailures} runs of failures on this link)", it)
+                delivering = true
+                try {
+                    samples.forEach { sample ->
+                        sampleListeners.forEach { listener ->
+                            runCatching { listener(sample) }.onSuccess {
+                                if (failingListeners.isNotEmpty()) failingListeners.remove(listener)
+                            }.onFailure {
+                                if (failingListeners.add(listener)) {
+                                    _linkStats.update { s -> s.copy(listenerFailures = s.listenerFailures + 1) }
+                                }
+                                val now = SystemClock.elapsedRealtime()
+                                val last = failedListeners[listener]
+                                if (last == null || now - last >= LISTENER_LOG_INTERVAL_MS) {
+                                    failedListeners[listener] = now
+                                    Log.e(TAG, "sample listener failed (${_linkStats.value.listenerFailures} runs of failures on this link)", it)
+                                }
                             }
                         }
                     }
+                } finally {
+                    delivering = false
                 }
                 lastSampleAt = samples.last().timestamp
                 lastPacketAt = SystemClock.elapsedRealtime()

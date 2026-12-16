@@ -723,6 +723,21 @@ class ImuSensorManagerPipelineTest {
     }
 
     @Test
+    fun `time spent in a sample listener is not silence`() {
+        val drops = streamDrops()
+        connectedWithOneSample()
+        var blocked = false
+        // The watchdog runs on Main while the BLE thread is still in the listener
+        h.manager.addSampleListener { if (!blocked) { blocked = true; h.idle(2_000) } }
+
+        h.notify(GattHarness.frame())
+        h.idle(1_000)
+
+        verify(exactly = 0) { h.gatt.readDescriptor(h.cccd) }
+        assertThat(drops).isEmpty()
+    }
+
+    @Test
     fun `register replies alone do not keep the watchdog quiet`() {
         connectedWithOneSample()
 

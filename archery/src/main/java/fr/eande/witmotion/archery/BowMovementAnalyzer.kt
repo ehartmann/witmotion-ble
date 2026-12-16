@@ -341,6 +341,11 @@ internal class PhaseScan {
     var releaseTime: Long? = null
     var next = 0
 
+    companion object {
+        /** A scan whose sample [i] starts a DRAW, the samples before it idle. */
+        fun drawAt(i: Int) = PhaseScan().apply { phase = ShotPhase.DRAW; phaseStart = i; next = i + 1 }
+    }
+
     fun copy() = PhaseScan().also {
         it.segments += segments
         it.phase = phase

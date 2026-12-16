@@ -96,6 +96,21 @@ class ImuSensorManagerConnectTest {
         assertThat(h.manager.connectionState.value).isEqualTo(ImuSensorManager.ConnectionState.CONNECTING)
     }
 
+    @Test fun `a disconnect off Main while a posted connect opens its GATT closes that GATT`() {
+        val opened = io.mockk.mockk<BluetoothGatt>(relaxed = true)
+        var other: Thread? = null
+        h.manager.openGatt = { _, _ ->
+            other = thread { h.manager.disconnect() }.also { it.join(200) }
+            opened
+        }
+        thread { h.manager.connectByAddress(device.address, pending = true) }.join()
+        h.idle(1)
+        other!!.join()
+
+        io.mockk.verify { opened.close() }
+        assertThat(h.manager.connectionState.value).isEqualTo(ImuSensorManager.ConnectionState.DISCONNECTED)
+    }
+
     @Test fun `a pending connect to an invalid address is dropped at once`() {
         h.manager.connectByAddress("not an address", pending = true)
         assertThat(drops).containsExactly(LinkDrop(null, DropCause.LINK_LOST, null))
@@ -135,6 +150,48 @@ class ImuSensorManagerConnectTest {
 
         assertThat(h.manager.batteryVolts.value).isWithin(1e-4f).of(4.10f)
         assertThat(h.manager.batteryLevel.value).isEqualTo(100)
+    }
+
+    @Test fun `a late drop or write answer of the replaced link leaves the new link up and writing`() {
+        h.manager.connect(device)
+        h.connect()
+        val b = GattHarness(h.manager)
+        h.manager.openGatt = { _, _ -> b.gatt }
+        h.manager.connect(ImuSensorDevice(address = "3C:A3:08:65:43:21", name = "WT9011DCL"))
+        b.connect()
+        b.notify(GattHarness.frame())
+        b.forgetWrites()
+        h.manager.configureRate()
+        val inFlight = b.written.size
+
+        h.manager.gattCallback.onCharacteristicWrite(h.gatt, io.mockk.mockk(relaxed = true), BluetoothGatt.GATT_SUCCESS)
+        h.idle(200)
+        assertThat(b.written).hasSize(inFlight)
+        h.manager.gattCallback.onConnectionStateChange(h.gatt, 8, BluetoothProfile.STATE_DISCONNECTED)
+
+        assertThat(h.manager.connectionState.value).isEqualTo(ImuSensorManager.ConnectionState.CONNECTED)
+        assertThat(h.manager.connectedDevice.value).isNotNull()
+        assertThat(drops).isEmpty()
+        b.drain()
+        assertThat(b.written.size).isGreaterThan(inFlight)
+    }
+
+    @Test fun `the replaced link's drop reported while connect closes it leaves the new attempt connecting`() {
+        h.manager.connect(device)
+        h.connect()
+        io.mockk.every { h.gatt.disconnect() } answers {
+            h.manager.gattCallback.onConnectionStateChange(h.gatt, 8, BluetoothProfile.STATE_DISCONNECTED)
+        }
+        val b = GattHarness(h.manager)
+        h.injectGatt()
+        h.manager.openGatt = { _, _ -> b.gatt }
+        h.manager.connect(ImuSensorDevice(address = "3C:A3:08:65:43:21", name = "WT9011DCL"))
+
+        assertThat(h.manager.connectionState.value).isEqualTo(ImuSensorManager.ConnectionState.CONNECTING)
+        assertThat(drops).isEmpty()
+        b.connect()
+        assertThat(h.manager.connectionState.value).isEqualTo(ImuSensorManager.ConnectionState.CONNECTED)
+        assertThat(drops).isEmpty()
     }
 
     @Test fun `a pending link that came up is not cancelled`() {
