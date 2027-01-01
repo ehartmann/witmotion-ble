@@ -10,7 +10,7 @@ import kotlin.math.sqrt
  *
  * Phase detection uses gyroscope magnitude:
  * - DRAW:   |gyro| > drawThreshold (bow being drawn)
- * - HOLD:   |gyro| < holdThreshold for > minHoldMs (stable aiming)
+ * - HOLD:   |gyro| < holdThreshold for > minHoldMs (stable aiming); a twitch (see twitchMaxMs) does not end it
  * - RELEASE: |accel_spike| > releaseThreshold (string departure)
  * - FOLLOW_THROUGH: releaseDetectedMs + followThroughMs
  */
@@ -40,8 +40,16 @@ public class BowMovementAnalyzer(
     /** Shortest pause between the raise and the draw. */
     internal val pauseMinMs: Long = 100,
     /** Shortest time from the draw start to the hold: a movement that starts later is a correction of the aim. */
-    internal val drawMinMs: Long = 300
+    internal val drawMinMs: Long = 300,
+    /**
+     * A movement over [drawThreshold] in a hold, back under [holdThreshold] within this time and after at least
+     * [minHoldMs] of calm, is a twitch: the hold goes on. A longer one is a draw, and so is any in a hold that a link
+     * gap cut.
+     */
+    internal val twitchMaxMs: Long = 200
 ) {
+    /** How far after a sample another one can still change its phase. */
+    internal val lookAheadMs: Long = maxOf(releaseWindowMs, twitchMaxMs)
 
     public data class PhaseSegment(
         val phase: ShotPhase,
@@ -63,13 +71,12 @@ public class BowMovementAnalyzer(
 
     /**
      * [detectPhases] resumed from [scan], which then stands at the first sample whose phase a later sample could still
-     * change (within [releaseWindowMs] of the last, the release look-ahead). [samples] must be the list [scan] went
-     * through, grown at its end only.
+     * change (within [lookAheadMs] of the last). [samples] must be the list [scan] went through, grown at its end only.
      */
     internal fun detectPhases(samples: List<ImuSample>, scan: PhaseScan): List<PhaseSegment> {
         if (samples.isEmpty()) return emptyList()
         val last = samples.last().timestamp
-        while (scan.next < samples.size && last - samples[scan.next].timestamp > releaseWindowMs) step(samples, scan)
+        while (scan.next < samples.size && last - samples[scan.next].timestamp > lookAheadMs) step(samples, scan)
         val tail = scan.copy()
         while (tail.next < samples.size) step(samples, tail)
         tail.segments.add(PhaseSegment(tail.phase, tail.phaseStart, samples.size - 1))
@@ -89,6 +96,7 @@ public class BowMovementAnalyzer(
             ShotPhase.DRAW -> {
                 if (gyroMag < holdThreshold) {
                     scan.holdStartTime = s.timestamp
+                    scan.calmSince = s.timestamp
                     newPhase = ShotPhase.HOLD
                 } else {
                     newPhase = ShotPhase.DRAW
@@ -102,15 +110,25 @@ public class BowMovementAnalyzer(
                 // sub-threshold sample) followed by any >releaseAccel jolt flipped
                 // straight to RELEASE, emitting a bogus shot cycle.
                 val holdStartTime = scan.holdStartTime
+                // The bow may have moved in a link gap
+                if (s.timestamp - samples[i - 1].timestamp > ShotCycleDetector.MAX_GAP_MS) scan.calmSince = null
+                val calmSince = scan.calmSince
                 val holdConfirmed = holdStartTime != null &&
                     s.timestamp - holdStartTime >= minHoldMs
                 if (holdConfirmed && isReleaseStart(samples, i)) {
                     scan.releaseTime = s.timestamp
                     newPhase = ShotPhase.RELEASE
-                } else if (gyroMag > drawThreshold) {
-                    // Movement resumed — false hold, back to draw
-                    scan.holdStartTime = null
-                    newPhase = ShotPhase.DRAW
+                } else if (gyroMag > drawThreshold && (calmSince == null || s.timestamp >= calmSince)) {
+                    val confirmed = calmSince != null && s.timestamp - calmSince >= minHoldMs
+                    val twitchEnd = if (confirmed) calmWithin(samples, i, twitchMaxMs) else null
+                    if (twitchEnd != null) {
+                        scan.calmSince = twitchEnd
+                        newPhase = ShotPhase.HOLD
+                    } else {
+                        // Movement resumed — false hold, back to draw
+                        scan.holdStartTime = null
+                        newPhase = ShotPhase.DRAW
+                    }
                 } else {
                     // Still holding (settling while within minHoldMs); ignore any
                     // acceleration spike until the hold is confirmed.
@@ -221,6 +239,16 @@ public class BowMovementAnalyzer(
     internal fun isReleaseStart(samples: List<ImuSample>, i: Int): Boolean =
         accelJump(samples, i) > releaseAccelThreshold ||
             (gyroMagnitude(samples[i]) > drawThreshold && spikeWithin(samples, i, releaseWindowMs))
+
+    /** When the bow is first back under [holdThreshold] from sample [from] to [windowMs] after it; null when it is not. */
+    private fun calmWithin(samples: List<ImuSample>, from: Int, windowMs: Long): Long? {
+        var j = from
+        while (j < samples.size && samples[j].timestamp - samples[from].timestamp <= windowMs) {
+            if (gyroMagnitude(samples[j]) < holdThreshold) return samples[j].timestamp
+            j++
+        }
+        return null
+    }
 
     /** Whether an acceleration spike happens from sample [from] to [windowMs] after it. */
     private fun spikeWithin(samples: List<ImuSample>, from: Int, windowMs: Long): Boolean =
@@ -368,6 +396,8 @@ internal class PhaseScan {
     var phase = ShotPhase.IDLE
     var phaseStart = 0
     var holdStartTime: Long? = null
+    /** In a HOLD, since when the bow is calm: the hold's start or the end of its last twitch, in the future during one; null once a link gap cut the hold. */
+    var calmSince: Long? = null
     var releaseTime: Long? = null
     var next = 0
 
@@ -381,6 +411,7 @@ internal class PhaseScan {
         it.phase = phase
         it.phaseStart = phaseStart
         it.holdStartTime = holdStartTime
+        it.calmSince = calmSince
         it.releaseTime = releaseTime
         it.next = next
     }

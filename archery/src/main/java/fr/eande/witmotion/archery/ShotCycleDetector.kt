@@ -16,7 +16,7 @@ import fr.eande.witmotion.ImuSample
  * in progress only the last [idleKeepMs] are kept, by default [RAISE_LOOK_BACK_MS]: the raise is looked
  * for that far before the draw start, and the shot keeps [RAISE_LEAD_MS] before it. This bounds memory over a
  * long session. An idle sample costs no phase detection; from a draw on, the phase detection resumes where the
- * previous sample left it, so a sample costs the release look-ahead (`releaseWindowMs`), not the window, which is at
+ * previous sample left it, so a sample costs the look-ahead (`lookAheadMs`, 200 ms), not the window, which is at
  * most [maxDrawMs] plus [idleKeepMs] long. A raise too slow to read as a draw (under about 20°/s)
  * must fit in [idleKeepMs] with its pause and the rest before it: a longer one reads unknown, and one
  * within [RAISE_LEAD_MS] of that limit has its samples start at the buffer's start.
@@ -29,7 +29,9 @@ import fr.eande.witmotion.ImuSample
  * restarting, all dropped past [maxDrawMs]) or a link gap (over 1 s without samples). A HOLD begun before
  * such a gap is never reported. A restart at the latest draw leaves the live phase unchanged. When
  * timestamps restart and the first new sample is already moving, DRAW is reported with no IDLE before it.
- * At low sample rates a transient DRAW of up to `releaseWindowMs` can be reported before RELEASE.
+ * At low sample rates a transient DRAW of up to `releaseWindowMs` can be reported before RELEASE. A twitch in a HOLD,
+ * after at least `minHoldMs` of calm, reads DRAW until the bow is calm again (at most `twitchMaxMs`), then the same HOLD,
+ * its start unchanged.
  *
  * `onShotLostInGap` reports a [LostShot]: a link gap cut a HOLD before any release, and the HOLD did not
  * end in a release (movement followed, the window was dropped, or recording stopped), and the bow just after the
@@ -271,7 +273,7 @@ public class ShotCycleDetector(
 
     /**
      * Notes a HOLD that a link gap cuts before any release, and reports it lost once the segment after it is not
-     * a RELEASE (a DRAW only once it is older than `releaseWindowMs`, as it may still read RELEASE), or once the HOLD
+     * a RELEASE (a DRAW only once it is older than `lookAheadMs`, as it may still read RELEASE or HOLD), or once the HOLD
      * has left the buffer; [reset] reports one still open, except on a timestamp restart. A DRAW that a gap cuts is
      * watched by [watchGapDraw].
      */
@@ -294,9 +296,9 @@ public class ShotCycleDetector(
         val cut = i < 0 || buffer[phases[i].startIndex].timestamp > g.gapStartTimestamp
         val next = phases.getOrNull(i + 1)
         if (!cut && next == null) return
-        // A movement can still turn into a RELEASE while its spike may come within the analyzer's look-ahead
+        // Within the analyzer's look-ahead a movement can still turn into a RELEASE or a twitch
         if (!cut && next!!.phase == ShotPhase.DRAW &&
-            buffer.last().timestamp - buffer[next.startIndex].timestamp <= analyzer.releaseWindowMs
+            buffer.last().timestamp - buffer[next.startIndex].timestamp <= analyzer.lookAheadMs
         ) return
         if (cut || next?.phase != ShotPhase.RELEASE) reportUnlessStillUp(g)
         gapHold = null
