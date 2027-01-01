@@ -8,7 +8,7 @@ import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.random.Random
 
-/** The detector's deliveries over a long seeded stream, pinned to what 0.9.1 delivered. */
+/** The detector's deliveries over a long seeded stream, pinned to what 0.9.1 delivered, which had no twitch rule. */
 class ShotCycleDetectorGoldenTest {
 
     /**
@@ -67,7 +67,7 @@ class ShotCycleDetectorGoldenTest {
 
     private fun deliveries(samples: List<ImuSample>): List<String> {
         val out = mutableListOf<String>()
-        val detector = ShotCycleDetector(onPhase = { out += "P ${it.phase} ${it.sinceTimestamp}" }) { s ->
+        val detector = ShotCycleDetector(BowMovementAnalyzer(twitchMaxMs = 0), onPhase = { out += "P ${it.phase} ${it.sinceTimestamp}" }) { s ->
             out += "S ${s.samples.first().timestamp}-${s.samples.last().timestamp} n=${s.samples.size} " +
                 "raise=${s.raiseStartTimestamp} draw=${s.drawStartTimestamp} hold=${s.holdStartTimestamp} " +
                 "release=${s.releaseTimestamp} holdMs=${s.metrics?.holdTimeMs}"

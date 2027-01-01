@@ -71,6 +71,40 @@ class LivePhaseTest {
     }
 
     @Test
+    fun `a twitch reads DRAW until the bow is calm again, then the same hold goes on`() {
+        feed(1_000, 30f)
+        val holdAt = t
+        feed(1_000, 1f)
+        val twitchAt = t
+        feed(100, 30f)
+        feed(1_000, 1f)
+
+        assertThat(reports.drop(1)).containsExactly(
+            Report(holdAt + minHoldMs, LivePhase(HOLD, holdAt)),
+            Report(twitchAt, LivePhase(DRAW, twitchAt)),
+            Report(twitchAt + 100, LivePhase(HOLD, holdAt))
+        ).inOrder()
+    }
+
+    @Test
+    fun `a release less than minHoldMs after a twitch gives its shot, with the whole hold`() {
+        val shots = mutableListOf<ShotCycleDetector.DetectedShot>()
+        val detector = ShotCycleDetector { shots += it }
+        feed(1_000, 30f, detector)
+        val holdAt = t
+        feed(2_000, 1f, detector)
+        feed(100, 30f, detector)
+        feed(300, 1f, detector)
+        val spikeAt = t
+        detector.onSample(sample(t, 1f, accel = floatArrayOf(3f, 0f, 1f)))
+        t += 20
+        feed(3_000, 2f, detector)
+
+        assertThat(shots.map { it.holdStartTimestamp to it.releaseTimestamp }).containsExactly(holdAt to spikeAt)
+        assertThat(shots.single().metrics!!.holdTimeMs).isEqualTo(spikeAt - 20 - holdAt)
+    }
+
+    @Test
     fun `the release leaves HOLD within 300 ms`() {
         feed(1_000, 30f)
         feed(3_000, 1f)

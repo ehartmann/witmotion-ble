@@ -12,7 +12,7 @@ class ShotCycleDetectorTest {
     private var t = 0L
 
     /** Short phases for the edge-case tests; the realistic tests use the default analyzer. */
-    private val quickAnalyzer = BowMovementAnalyzer(minHoldMs = 100, followThroughMs = 200)
+    private val quickAnalyzer = BowMovementAnalyzer(minHoldMs = 100, followThroughMs = 200, twitchMaxMs = 40)
 
     private fun detector(
         analyzer: BowMovementAnalyzer = quickAnalyzer,

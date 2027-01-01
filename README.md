@@ -112,7 +112,8 @@ analyzer.raiseEndTiltDeg                        // 10°: within this tilt of the
 two threads (`onSample`, `flush`) may arrive out of order: after `flush` the detector is IDLE, but the
 last delivery may be an older phase (a HOLD from the BLE thread), so reset the consumer's state when
 recording stops. HOLD means calm after a movement, not aiming: a lowered bow at rest also reads HOLD,
-so check the tilt.
+so check the tilt. A twitch in a HOLD (over 20°/s, back under 5°/s within `twitchMaxMs`, 200 ms) reads DRAW until the
+bow is calm again, then the same HOLD with its start unchanged.
 
 **Limitation, long holds:** with the default `maxDrawMs` (30 s, counted from the first draw of the
 window), a draw and hold that together last longer is abandoned and gives no shot, for example a 2.5 s
@@ -234,6 +235,10 @@ latency the stack reports through the hidden `BluetoothGattCallback.onConnection
 (as Nordic's Android-BLE-Library does) and the rate register read back.
 
 ## Changelog
+
+### 0.10.4
+
+- **Fix, behaviour change (`detectPhases`, so every hold, and the shots detected):** a twitch in the aim no longer starts the hold again. A movement over `drawThreshold` in a hold, back under `holdThreshold` within 200 ms (`twitchMaxMs`) and after at least `minHoldMs` of calm since the hold's start or the last twitch, leaves the HOLD as it is; a longer one is a draw as before, and so is one less than `minHoldMs` after a link gap. Before, the hold counted from the twitch and the draw took the aim before it, and **a release less than `minHoldMs` after a twitch gave no shot at all**. Live, `onPhase` reports DRAW during the twitch, then HOLD with the `sinceTimestamp` it had. Replayed on 31 recordings (25.7 million samples), 9 shots are found that were missed, none is lost, and 19 of the 2,324 others change: their hold gets longer (median 1.0 s) and gives that time back to the draw (17 shorter draws; the 2 that started at the twitch get longer). Any limit from 100 to 300 ms finds the same shots.
 
 ### 0.10.3
 

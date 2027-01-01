@@ -265,24 +265,40 @@ class ShotBoundariesTest {
         assertThat(b.holdStartIndex).isEqualTo(dipped.indexAt(7_000))
     }
 
-    @Test
-    fun `a twitch in the aim starts the hold again, not the draw`() {
-        val twitched = raisePauseDraw.map { if (it.timestamp == 7_600L) it.copy(gyroscope = floatArrayOf(25f, 0f, 0f)) else it }
+    /** [raisePauseDraw], its hold from 7 s to 10 s moving at 25 °/s over [moves]. */
+    private fun moving(vararg moves: LongRange) =
+        raisePauseDraw.map { s -> if (moves.any { s.timestamp in it }) s.copy(gyroscope = floatArrayOf(25f, 0f, 0f)) else s }
 
-        val b = analyzer.shotBoundaries(twitched)!!
-
-        assertThat(b.drawStartIndex).isEqualTo(twitched.indexAt(5_000))
-        assertThat(b.holdStartIndex).isEqualTo(twitched.indexAt(7_620))
+    /** The hold start found in [samples], whose draw starts at 5 s whatever moves in the aim. */
+    private fun holdStartMs(samples: List<ImuSample>): Long {
+        val b = analyzer.shotBoundaries(samples)!!
+        assertThat(b.drawStartIndex).isEqualTo(samples.indexAt(5_000))
+        return samples[b.holdStartIndex].timestamp
     }
 
     @Test
-    fun `a longer jolt in the aim starts the hold again, not the draw`() {
-        val jolted = raisePauseDraw.map { if (it.timestamp in 7_600L until 7_700L) it.copy(gyroscope = floatArrayOf(25f, 0f, 0f)) else it }
+    fun `a movement back under holdThreshold within 200 ms does not start the hold again`() {
+        assertThat(holdStartMs(moving(7_600L..7_600L))).isEqualTo(7_000)
+        assertThat(holdStartMs(moving(7_600L until 7_800L))).isEqualTo(7_000)
+    }
 
-        val b = analyzer.shotBoundaries(jolted)!!
+    @Test
+    fun `a longer movement in the aim starts the hold again, not the draw`() {
+        assertThat(holdStartMs(moving(7_600L until 7_820L))).isEqualTo(7_820)
+    }
 
-        assertThat(b.drawStartIndex).isEqualTo(jolted.indexAt(5_000))
-        assertThat(b.holdStartIndex).isEqualTo(jolted.indexAt(7_700))
+    @Test
+    fun `a twitch under minHoldMs after the hold's start or the last twitch starts the hold again`() {
+        assertThat(holdStartMs(moving(7_480L..7_480L))).isEqualTo(7_500)
+        assertThat(holdStartMs(moving(7_600L..7_600L, 8_100L..8_100L))).isEqualTo(8_120)
+        assertThat(holdStartMs(moving(7_600L..7_600L, 8_120L..8_120L))).isEqualTo(7_000)
+    }
+
+    @Test
+    fun `a twitch right after a link gap starts the hold again, as the bow may have moved in the gap`() {
+        val cut = moving(8_700L..8_700L).filter { it.timestamp !in 7_200L until 8_600L }
+
+        assertThat(cut[analyzer.shotBoundaries(cut)!!.holdStartIndex].timestamp).isEqualTo(8_720)
     }
 
     @Test
