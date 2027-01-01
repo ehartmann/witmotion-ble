@@ -34,7 +34,7 @@ dependencyResolutionManagement {
 }
 
 // app/build.gradle.kts
-implementation("fr.eande.witmotion:archery:0.10.2") // pulls :ble; or fr.eande.witmotion:ble alone
+implementation("fr.eande.witmotion:archery:0.10.3") // pulls :ble; or fr.eande.witmotion:ble alone
 ```
 
 To develop an app against a local checkout instead, add to its `settings.gradle.kts`
@@ -44,12 +44,12 @@ and build with `-Pwitmotion.local`; the included build then needs the same AGP v
 ### Releasing
 
 ```bash
-git tag v0.10.2 && git push origin v0.10.2
+git tag v0.10.3 && git push origin v0.10.3
 ```
 
 The Release workflow runs the unit tests and lint, builds the AARs with that version and creates
 the release, its notes listing the commits since the previous tag. Locally:
-`./gradlew publishAllPublicationsToReleaseRepository -PlibVersion=0.10.2` writes the same
+`./gradlew publishAllPublicationsToReleaseRepository -PlibVersion=0.10.3` writes the same
 files to `build/release-repo/`.
 
 ### API
@@ -234,6 +234,11 @@ latency the stack reports through the hidden `BluetoothGattCallback.onConnection
 (as Nordic's Android-BLE-Library does) and the rate register read back.
 
 ## Changelog
+
+### 0.10.3
+
+- **Fix, behaviour change (`shotBoundaries`, so `DetectedShot.drawStartTimestamp`, `raiseStartTimestamp` and the start of `samples`):** the draw starts after the last pause before it, not at the last DRAW segment. Before, one sample under `holdThreshold` inside a draw cut it in two and only its last piece was kept, a twitch over `drawThreshold` during the aim read as a new draw, and a draw that tipped the bow over `raiseEndTiltDeg` (10°) by itself started only once the bow was back; the time lost by the draw went to the raise. The pause is 100 ms under 8°/s (`pauseMinMs`, `pauseThreshold`) and within `raiseEndTiltDeg` of the aim, then a movement over `drawThreshold`, both read on the gyro averaged over 100 ms, that starts at least 300 ms before the hold (`drawMinMs`: what starts later is a correction of the aim). With no such pause (the raise runs into the draw), nothing changes. The `samples` of a shot without a raise start at that draw start when it comes before the last DRAW segment. On 2,323 recorded arrows, 1,013 draws move (median 0.4 s), the draws under 0.3 s go from 124 to 24 and the spread of the draw inside a session (median absolute deviation) from 242 to 179 ms. `detectPhases`, the hold and the release do not change.
+- **Known limitations:** after a twitch over `drawThreshold` during the aim, the hold still starts again at the twitch, as documented (HOLD goes back to DRAW), so the draw then runs up to that new hold, or starts at the twitch when no pause precedes the draw. A movement in the aim that starts 300 ms or more before the hold, after a pause, still reads as the draw. The `samples` of a shot without a raise do not hold the pause before its draw, so `shotBoundaries` run on them can give a later draw start: use the shot's timestamps.
 
 ### 0.10.2
 

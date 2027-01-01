@@ -490,6 +490,21 @@ class ShotCycleDetectorTest {
     }
 
     @Test
+    fun `a shot without a raise holds the whole draw when a calm sample cuts it`() {
+        val detector = detector()
+        detector.feed(400, 1f)
+        val drawAt = t
+        detector.feed(400, 30f)
+        detector.feed(20, 1f)
+        detector.shot()
+
+        val shot = detectedShots.single()
+        assertThat(shot.raiseStartTimestamp).isNull()
+        assertThat(shot.drawStartTimestamp).isEqualTo(drawAt)
+        assertThat(shot.samples.first().timestamp).isEqualTo(drawAt)
+    }
+
+    @Test
     fun `a shot more than maxDraw after handling the bow is still found`() {
         // 2026-10-20, 100 Hz: the bow lowered after a shot started the clock, the next release came 30.2 s later
         val detector = detector(maxDrawMs = 30_000)
