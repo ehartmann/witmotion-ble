@@ -29,8 +29,9 @@ import fr.eande.witmotion.ImuSample
  * restarting, all dropped past [maxDrawMs]) or a link gap (over 1 s without samples). A HOLD begun before
  * such a gap is never reported. A restart at the latest draw leaves the live phase unchanged. When
  * timestamps restart and the first new sample is already moving, DRAW is reported with no IDLE before it.
- * At low sample rates a transient DRAW of up to `releaseWindowMs` can be reported before RELEASE. A twitch in a HOLD
- * reads DRAW until the bow is calm again (at most `twitchMaxMs`), then the same HOLD, its start unchanged.
+ * At low sample rates a transient DRAW of up to `releaseWindowMs` can be reported before RELEASE. A twitch in a HOLD,
+ * after at least `minHoldMs` of calm, reads DRAW until the bow is calm again (at most `twitchMaxMs`), then the same HOLD,
+ * its start unchanged.
  *
  * `onShotLostInGap` reports a [LostShot]: a link gap cut a HOLD before any release, and the HOLD did not
  * end in a release (movement followed, the window was dropped, or recording stopped), and the bow just after the

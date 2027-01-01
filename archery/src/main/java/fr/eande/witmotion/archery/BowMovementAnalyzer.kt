@@ -43,7 +43,8 @@ public class BowMovementAnalyzer(
     internal val drawMinMs: Long = 300,
     /**
      * A movement over [drawThreshold] in a hold, back under [holdThreshold] within this time and after at least
-     * [minHoldMs] of calm, is a twitch: the hold goes on. A longer one is a draw.
+     * [minHoldMs] of calm, is a twitch: the hold goes on. A longer one is a draw, and so is any in a hold that a link
+     * gap cut.
      */
     internal val twitchMaxMs: Long = 200
 ) {
@@ -110,14 +111,16 @@ public class BowMovementAnalyzer(
                 // straight to RELEASE, emitting a bogus shot cycle.
                 val holdStartTime = scan.holdStartTime
                 // The bow may have moved in a link gap
-                if (s.timestamp - samples[i - 1].timestamp > ShotCycleDetector.MAX_GAP_MS) scan.calmSince = s.timestamp
+                if (s.timestamp - samples[i - 1].timestamp > ShotCycleDetector.MAX_GAP_MS) scan.calmSince = null
+                val calmSince = scan.calmSince
                 val holdConfirmed = holdStartTime != null &&
                     s.timestamp - holdStartTime >= minHoldMs
                 if (holdConfirmed && isReleaseStart(samples, i)) {
                     scan.releaseTime = s.timestamp
                     newPhase = ShotPhase.RELEASE
-                } else if (gyroMag > drawThreshold && s.timestamp >= scan.calmSince) {
-                    val twitchEnd = if (s.timestamp - scan.calmSince >= minHoldMs) calmWithin(samples, i, twitchMaxMs) else null
+                } else if (gyroMag > drawThreshold && (calmSince == null || s.timestamp >= calmSince)) {
+                    val confirmed = calmSince != null && s.timestamp - calmSince >= minHoldMs
+                    val twitchEnd = if (confirmed) calmWithin(samples, i, twitchMaxMs) else null
                     if (twitchEnd != null) {
                         scan.calmSince = twitchEnd
                         newPhase = ShotPhase.HOLD
@@ -393,8 +396,8 @@ internal class PhaseScan {
     var phase = ShotPhase.IDLE
     var phaseStart = 0
     var holdStartTime: Long? = null
-    /** In a HOLD, since when the bow is calm: the hold's start or the end of its last twitch, in the future during one. */
-    var calmSince = 0L
+    /** In a HOLD, since when the bow is calm: the hold's start or the end of its last twitch, in the future during one; null once a link gap cut the hold. */
+    var calmSince: Long? = null
     var releaseTime: Long? = null
     var next = 0
 

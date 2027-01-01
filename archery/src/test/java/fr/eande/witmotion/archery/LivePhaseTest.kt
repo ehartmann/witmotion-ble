@@ -87,6 +87,19 @@ class LivePhaseTest {
     }
 
     @Test
+    fun `a twitch in a hold cut by a link gap starts a new live hold`() {
+        feed(1_000, 30f)
+        feed(1_000, 1f)
+        t += 2_000
+        feed(1_000, 1f)
+        feed(100, 30f)
+        val calmAt = t
+        feed(1_000, 1f)
+
+        assertThat(reports.last().live).isEqualTo(LivePhase(HOLD, calmAt))
+    }
+
+    @Test
     fun `a release less than minHoldMs after a twitch gives its shot, with the whole hold`() {
         val shots = mutableListOf<ShotCycleDetector.DetectedShot>()
         val detector = ShotCycleDetector { shots += it }

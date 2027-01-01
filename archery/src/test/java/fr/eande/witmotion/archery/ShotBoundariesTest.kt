@@ -295,10 +295,10 @@ class ShotBoundariesTest {
     }
 
     @Test
-    fun `a twitch right after a link gap starts the hold again, as the bow may have moved in the gap`() {
-        val cut = moving(8_700L..8_700L).filter { it.timestamp !in 7_200L until 8_600L }
+    fun `a twitch in a hold cut by a link gap starts the hold again, as the bow may have moved in the gap`() {
+        val cut = moving(9_200L..9_200L).filter { it.timestamp !in 7_200L until 8_600L }
 
-        assertThat(cut[analyzer.shotBoundaries(cut)!!.holdStartIndex].timestamp).isEqualTo(8_720)
+        assertThat(cut[analyzer.shotBoundaries(cut)!!.holdStartIndex].timestamp).isEqualTo(9_220)
     }
 
     @Test
