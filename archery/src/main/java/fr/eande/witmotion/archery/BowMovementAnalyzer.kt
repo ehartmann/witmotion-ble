@@ -34,7 +34,13 @@ public class BowMovementAnalyzer(
     /** Shortest raise, from its start to the draw start; a shorter one is a twitch, not a raise. */
     internal val raiseMinMs: Long = 500,
     /** How far before the draw start the raise's rest is looked for. */
-    internal val raiseLookBackMs: Long = ShotCycleDetector.RAISE_LOOK_BACK_MS
+    internal val raiseLookBackMs: Long = ShotCycleDetector.RAISE_LOOK_BACK_MS,
+    /** The pause between the raise and the draw turns slower than this (°/s), see [shotBoundaries]. */
+    internal val pauseThreshold: Float = 8f,
+    /** Shortest pause between the raise and the draw. */
+    internal val pauseMinMs: Long = 100,
+    /** Shortest time from the draw start to the hold: a movement that starts later is a correction of the aim. */
+    internal val drawMinMs: Long = 300
 ) {
 
     public data class PhaseSegment(
@@ -146,9 +152,15 @@ public class BowMovementAnalyzer(
      * one is bow handling, and its start is unknown. So is the start when the walk finds no such rest in
      * time, reaches the first sample, crosses a link gap (over 1 s without samples), or meets a release
      * (an acceleration jump over [releaseAccelThreshold] in the 100 ms window of a sample): a raise never
-     * contains one, and the jolt of a premature release reads as a calm sample off the aim. A DRAW segment that
-     * begins more than [raiseEndTiltDeg] off the aim has its draw start where the tilt comes within it, and
-     * no raise unless that happens; its draw start does not depend on the raise.
+     * contains one, and the jolt of a premature release reads as a calm sample off the aim.
+     *
+     * The draw starts at the first sample over [drawThreshold] after the last pause before it: [pauseMinMs] under
+     * [pauseThreshold] and within [raiseEndTiltDeg] of the aim, followed by a movement over [drawThreshold], both
+     * read on the gyro averaged over 100 ms, and at least [drawMinMs] before the hold. A DRAW segment alone does not tell it: one sample under [holdThreshold]
+     * cuts a draw in two, one over [drawThreshold] in the aim makes another, and a draw can tip the bow over
+     * [raiseEndTiltDeg] itself. With no such pause (the raise runs into the draw), the draw start is the last DRAW
+     * segment's; when that one begins more than [raiseEndTiltDeg] off the aim, it is where the tilt comes within it,
+     * and there is no raise unless that happens. The draw start does not depend on the raise.
      */
     public fun shotBoundaries(samples: List<ImuSample>, phases: List<PhaseSegment> = detectPhases(samples)): ShotBoundaries? {
         val r = phases.indexOfFirst { it.phase == ShotPhase.RELEASE }
@@ -159,20 +171,38 @@ public class BowMovementAnalyzer(
         val aim = accelSum(samples, (hold.startIndex..hold.endIndex).takeWhile { samples[it].timestamp - holdStartMs < 1_000 }, unit = true)
         fun window(i: Int) = (i downTo 0).takeWhile { samples[i].timestamp - samples[it].timestamp < 100 }
         fun tilt(i: Int) = angleDeg(accelSum(samples, window(i), unit = false), aim)
-        fun moving(i: Int) = window(i).map { gyroMagnitude(samples[it]) }.average() >= holdThreshold
-
-        val blended = tilt(draw.startIndex) > raiseEndTiltDeg
-        val raiseEnd = if (blended) (draw.startIndex until hold.startIndex).firstOrNull { tilt(it) <= raiseEndTiltDeg } else null
-        val drawStart = raiseEnd ?: draw.startIndex
+        fun speed(i: Int) = window(i).map { gyroMagnitude(samples[it]) }.average()
         fun t(i: Int) = samples[i].timestamp
-        var rest: Int? = null
-        var j = drawStart - 1
-        while (j >= 0) {
-            if (t(drawStart) - t(j) > raiseLookBackMs || t(j + 1) - t(j) > ShotCycleDetector.MAX_GAP_MS) break
-            if (window(j).any { accelJump(samples, it) > releaseAccelThreshold }) break
-            if (!moving(j) && tilt(j) >= raiseMinTiltDeg) { rest = j; break }
-            j--
+        /** Whether the walk back from [from] stops at [i]: too far, across a link gap, or at a release. */
+        fun lost(from: Int, i: Int) = t(from) - t(i) > raiseLookBackMs || t(i + 1) - t(i) > ShotCycleDetector.MAX_GAP_MS ||
+            window(i).any { accelJump(samples, it) > releaseAccelThreshold }
+        fun resting(i: Int) = speed(i) < holdThreshold && tilt(i) >= raiseMinTiltDeg
+
+        fun afterPause(): Int? {
+            var moved = false
+            var end: Int? = null
+            for (i in hold.startIndex - 1 downTo 0) {
+                if (lost(hold.startIndex, i) || resting(i)) return null
+                val speed = speed(i)
+                if (speed >= drawThreshold) moved = true
+                if (!moved || speed >= pauseThreshold || tilt(i) > raiseEndTiltDeg) { end = null; continue }
+                val last = end ?: i.also { end = it }
+                // The averaged speed lags: the draw's first sample may already be in the window that ends the pause
+                if (t(last) - t(i) >= pauseMinMs) {
+                    val start = (window(last + 1).last() until hold.startIndex).firstOrNull { gyroMagnitude(samples[it]) > drawThreshold }
+                    if (start != null && t(hold.startIndex) - t(start) >= drawMinMs) return start
+                    moved = false
+                    end = null
+                }
+            }
+            return null
         }
+
+        val paused = afterPause()
+        val blended = paused == null && tilt(draw.startIndex) > raiseEndTiltDeg
+        val raiseEnd = if (blended) (draw.startIndex until hold.startIndex).firstOrNull { tilt(it) <= raiseEndTiltDeg } else null
+        val drawStart = paused ?: raiseEnd ?: draw.startIndex
+        val rest = (drawStart - 1 downTo 0).asSequence().takeWhile { !lost(drawStart, it) }.firstOrNull(::resting)
         val raiseStart = rest?.plus(1)
         val raised = raiseStart != null && (!blended || raiseEnd != null) &&
             t(drawStart) - t(raiseStart) in raiseMinMs..raiseMaxMs

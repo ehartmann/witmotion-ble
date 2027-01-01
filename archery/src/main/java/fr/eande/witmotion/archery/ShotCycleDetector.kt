@@ -6,7 +6,7 @@ import fr.eande.witmotion.ImuSample
  * Detects individual shot cycles from a stream of IMU samples.
  *
  * A shot runs from [RAISE_LEAD_MS] before the raise of the bow, when
- * [BowMovementAnalyzer.shotBoundaries] finds one, or else from the start of the last draw before the
+ * [BowMovementAnalyzer.shotBoundaries] finds one, or else from the start of the draw before the
  * release (earlier draw/hold back and forth, handling the bow, is left out), to [afterReleaseMs]
  * after the release (a typical shot: about 6 s of draw and aim, then 3 s of follow-through), and is
  * emitted as soon as that follow-through time has elapsed. [BowMovementAnalyzer] finds the phases
@@ -68,9 +68,11 @@ public class ShotCycleDetector(
     }
 
     /**
-     * A shot's samples, from [RAISE_LEAD_MS] before its raise when it has one, else from its last draw,
-     * and its metrics, measured from its last draw. The timestamps are where
-     * [BowMovementAnalyzer.shotBoundaries] puts the shot's raise, draw, hold and release, null when not found.
+     * A shot's samples, from [RAISE_LEAD_MS] before its raise when it has one, else from its draw start or its last
+     * DRAW segment, whichever comes first, and its metrics, measured from that last segment. The timestamps are where
+     * [BowMovementAnalyzer.shotBoundaries] puts the shot's raise, draw, hold and release, null when not found: read over
+     * more than [samples], which without a raise do not hold the pause before the draw, so use them rather than
+     * [BowMovementAnalyzer.shotBoundaries] on [samples].
      */
     public data class DetectedShot(
         val samples: List<ImuSample>,
@@ -392,7 +394,7 @@ public class ShotCycleDetector(
         val b = analyzer.shotBoundaries(buffer, phases)
         fun time(i: Int?) = i?.let { buffer[it].timestamp }
         val raise = time(b?.raiseStartIndex)
-        val start = raise?.let { r -> buffer.indexOfFirst { it.timestamp >= r - RAISE_LEAD_MS } } ?: drawStart
+        val start = raise?.let { r -> buffer.indexOfFirst { it.timestamp >= r - RAISE_LEAD_MS } } ?: minOf(drawStart, b?.drawStartIndex ?: drawStart)
         observer?.shot(buffer, start)
         val shot = DetectedShot(
             samples = buffer.subList(start, buffer.size).toList(),

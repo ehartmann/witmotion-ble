@@ -27,10 +27,12 @@ class ShotBoundariesTest {
 
     /** From [start], at the aim: draw 2 s, hold 3 s, the release shock, 1 s of follow-through. */
     private fun drawToRelease(start: Long): List<ImuSample> =
-        stretch(start, 2_000, gyro = 25f) +
-            stretch(start + 2_000, 3_000, gyro = 1f) +
-            ImuSample(start + 5_000, acceleration = floatArrayOf(3f, 0f, 1f), gyroscope = floatArrayOf(1f, 0f, 0f)) +
-            stretch(start + 5_020, 1_000, gyro = 2f)
+        stretch(start, 2_000, gyro = 25f) + holdToRelease(start + 2_000)
+
+    private fun holdToRelease(start: Long): List<ImuSample> =
+        stretch(start, 3_000, gyro = 1f) +
+            ImuSample(start + 3_000, acceleration = floatArrayOf(3f, 0f, 1f), gyroscope = floatArrayOf(1f, 0f, 0f)) +
+            stretch(start + 3_020, 1_000, gyro = 2f)
 
     /** Rest 1 s at 60° from the aim, rise 3 s, draw 2 s, hold 3 s, release. */
     private val blended = stretch(0, 1_000, gyro = 0f) { 60.0 } + rise(1_000) + drawToRelease(4_000)
@@ -249,6 +251,74 @@ class ShotBoundariesTest {
             stretch(320, 1_000, gyro = 30f) + stretch(1_320, 200, gyro = 0f) + drawToRelease(1_520)
 
         assertThat(analyzer.shotBoundaries(samples)!!.raiseStartIndex).isNull()
+    }
+
+    @Test
+    fun `a calm sample inside the draw does not cut it - the draw starts after the pause`() {
+        // One sample under holdThreshold reads as a HOLD, and the rest of the draw as another DRAW segment
+        val dipped = raisePauseDraw.map { if (it.timestamp == 6_500L) it.copy(gyroscope = floatArrayOf(2f, 0f, 0f)) else it }
+
+        val b = analyzer.shotBoundaries(dipped)!!
+
+        assertThat(b.drawStartIndex).isEqualTo(dipped.indexAt(5_000))
+        assertThat(dipped[b.raiseStartIndex!!].timestamp).isIn(980L..1_020L)
+        assertThat(b.holdStartIndex).isEqualTo(dipped.indexAt(7_000))
+    }
+
+    @Test
+    fun `a twitch in the aim starts the hold again, not the draw`() {
+        val twitched = raisePauseDraw.map { if (it.timestamp == 7_600L) it.copy(gyroscope = floatArrayOf(25f, 0f, 0f)) else it }
+
+        val b = analyzer.shotBoundaries(twitched)!!
+
+        assertThat(b.drawStartIndex).isEqualTo(twitched.indexAt(5_000))
+        assertThat(b.holdStartIndex).isEqualTo(twitched.indexAt(7_620))
+    }
+
+    @Test
+    fun `a longer jolt in the aim starts the hold again, not the draw`() {
+        val jolted = raisePauseDraw.map { if (it.timestamp in 7_600L until 7_700L) it.copy(gyroscope = floatArrayOf(25f, 0f, 0f)) else it }
+
+        val b = analyzer.shotBoundaries(jolted)!!
+
+        assertThat(b.drawStartIndex).isEqualTo(jolted.indexAt(5_000))
+        assertThat(b.holdStartIndex).isEqualTo(jolted.indexAt(7_700))
+    }
+
+    @Test
+    fun `a correction after the bow has settled is not the draw`() {
+        val samples = stretch(0, 1_000, gyro = 0f) { 60.0 } + rise(1_000) + stretch(4_000, 1_000, gyro = 0f) +
+            stretch(5_000, 2_000, gyro = 25f) + stretch(7_000, 300, gyro = 6f) + stretch(7_300, 200, gyro = 25f) + holdToRelease(7_500)
+
+        val b = analyzer.shotBoundaries(samples)!!
+
+        assertThat(b.drawStartIndex).isEqualTo(samples.indexAt(5_000))
+        assertThat(b.holdStartIndex).isEqualTo(samples.indexAt(7_500))
+    }
+
+    @Test
+    fun `a draw that tips the bow over 10 degrees itself starts after the pause, not once the bow is back`() {
+        val samples = stretch(0, 1_000, gyro = 0f) { 60.0 } + rise(1_000) + stretch(4_000, 900, gyro = 0f) +
+            stretch(4_900, 100, gyro = 15f) { 18.0 } + stretch(5_000, 600, gyro = 40f) { 18.0 } + drawToRelease(5_600)
+
+        val b = analyzer.shotBoundaries(samples)!!
+
+        assertThat(b.drawStartIndex).isEqualTo(samples.indexAt(5_000))
+        assertThat(samples[b.raiseStartIndex!!].timestamp).isIn(980L..1_020L)
+    }
+
+    @Test
+    fun `a stop more than 10 degrees off the aim is not the pause before the draw`() {
+        val samples = stretch(0, 1_000, gyro = 0f) { 60.0 } +
+            stretch(1_000, 1_000, gyro = 25f) { dt -> 60.0 - 45.0 * dt / 1_000 } +
+            stretch(2_000, 500, gyro = 0f) { 15.0 } +
+            stretch(2_500, 1_500, gyro = 25f) { dt -> 15.0 * (1 - dt / 1_500.0) } +
+            drawToRelease(4_000)
+
+        val b = analyzer.shotBoundaries(samples)!!
+
+        // Within 10° of the aim from 3 s; the tilt is smoothed over 100 ms
+        assertThat(samples[b.drawStartIndex].timestamp).isIn(3_000L..3_100L)
     }
 
     @Test
